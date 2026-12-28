@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PenguinHarness · 本地运行 MiniCPM5-2B</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f7f5;color:#142923;font:15px/1.7 "Segoe UI","Microsoft YaHei",sans-serif}main{max-width:1270px;margin:auto;padding:30px 42px 58px}header,.row,.tabs,.top,.pair{display:flex;align-items:center;gap:14px}.top,header,.row{justify-content:space-between}.logo{width:42px;height:42px}header{padding-bottom:22px;border-bottom:1px solid #d5dfda}strong,button{font-weight:600}.brand{font-size:21px;font-weight:650;letter-spacing:-.6px}.quiet,small{color:#536d63}h1{font-size:clamp(30px,4.2vw,52px);letter-spacing:-2px;line-height:1.24;margin:32px 0 12px}h2{font-size:22px;line-height:1.4;margin:0 0 14px}p{margin:8px 0 16px}a{color:#087255;text-decoration-thickness:1px;text-underline-offset:4px}button,a{cursor:pointer}button{color:inherit;background:none;border:0;font-size:14px;font-family:inherit;border-radius:10px;padding:10px 16px}.tabs{display:inline-flex;gap:2px;background:#e4ebe7;padding:4px;border-radius:14px;margin-bottom:14px;flex-wrap:wrap}.tabs button[aria-selected=true]{background:#fff;box-shadow:0 1px 6px #17342b17;color:#06664c}button:hover{background:#d9e6df}button:focus-visible,a:focus-visible{outline:3px solid #419a85}.main{display:grid;grid-template-columns:minmax(0,2.3fr) minmax(298px,1fr);gap:22px}.player{display:block;background:#0c1c1a;width:100%;aspect-ratio:16/10;border-radius:16px;overflow:hidden;box-shadow:0 6px 26px #12362812}video{width:100%;height:100%;object-fit:contain}aside,section{background:#fff;border:1px solid #dee7e2;border-radius:18px;padding:25px;min-width:0}aside{align-self:start}section{margin-top:24px}.badge{display:inline-block;color:#0a6a4e;background:#d9f1e6;border-radius:50px;padding:4px 12px;font-size:13px}.buttons a{display:flex;justify-content:space-between;align-items:center;padding:13px 0;border-bottom:1px solid #e2ebe6;font-weight:600;text-decoration:none;gap:10px}.buttons a:first-child{border-radius:12px;padding:13px 16px;background:#08694e;color:white;margin:16px 0 5px}.buttons a:first-child small{color:#cdf2e4}.buttons a:hover{opacity:.78}.buttons a:last-child{border:0}small{font-size:13px;font-weight:400}.lead{color:#3a5d52;font-size:17px;margin:0 0 24px}.timeline{display:flex;gap:6px;margin:13px 0 6px;flex-wrap:wrap}.timeline button{font-size:13px;border-radius:8px;background:#e0ece5;color:#164b3b;padding:8px 12px}.timeline button:hover{background:#c4e2d4}.sub{color:#51685f;font-size:14px}.photos{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}.photos a{display:block;text-decoration:none;font-weight:600}.photos img{display:block;width:100%;border-radius:9px;border:1px solid #d5dfda;margin-bottom:6px}.photos img:hover{box-shadow:0 4px 16px #22503735}code{font-size:13px;overflow-wrap:anywhere}table{border-collapse:collapse;width:100%;font-size:14px}td,th{padding:11px 12px;text-align:left;border-bottom:1px solid #e0e9e4}th{color:#567266;font-weight:550;background:#f5f8f6}.green{color:#087255;font-weight:600}.amber{color:#936019;font-weight:600}footer{font-size:13px;color:#596b66;margin-top:24px}.proof{overflow-x:auto}.nowrap{white-space:nowrap}
+@media(max-width:920px){main{padding:22px}.main{grid-template-columns:1fr}.photos{grid-template-columns:repeat(2,1fr)}h1{letter-spacing:-1px}section,aside{padding:20px}}
+@media(max-width:500px){main{padding:14px}.brand{font-size:17px}.pair{gap:6px}.logo{width:35px;height:35px}.badge{font-size:11px}.tabs{display:flex}.tabs button{padding:10px;font-size:13px;flex:1}.row{flex-wrap:wrap;gap:6px}.proof table{min-width:620px}}
+</style>
+</head>
+<body>
+<main>
+<header><div class="pair"><img class="logo" src="evidence/penguin.png" alt=""><span class="brand">PenguinHarness</span></div><span class="badge">社区预览版 · 本地测试</span></header>
+<h1>在企鹅里运行 <span class="nowrap">MiniCPM5-2B</span></h1>
+<p class="lead">首次联网下载，安装后在本机对话。无需填写云端 API Key。</p>
+<div role="tablist" aria-label="选择演示" class="tabs">
+<button role="tab" aria-selected="true" data-clip="0">一键安装 · 45 秒</button>
+<button role="tab" aria-selected="false" data-clip="1">完整演示 · 66 秒</button>
+</div>
+<div class="main">
+<div>
+<div class="player"><video id="movie" controls playsinline preload="metadata" poster="evidence/choice.png" src="PenguinHarness-OneClick.mp4"></video></div>
+<nav id="chapters" aria-label="视频章节" class="timeline"></nav>
+<div class="row"><span class="sub" id="caption"></span><a id="open" class="nowrap" href="PenguinHarness-OneClick.mp4">打开 MP4 ↗</a></div>
+</div>
+<aside>
+<h2>在 Windows 上试用</h2>
+<p>完整解压到较短的路径，双击 <code>PenguinHarness.exe</code>。在首次引导里选择「下载本地模型并使用」，再点「一键安装」。</p>
+<div class="buttons">
+<a href="PenguinHarness-MiniCPM5-Windows-x64.zip" download>Windows x64 预览包 <small>203 MB ↓</small></a>
+<a href="PenguinHarness-MiniCPM5-Source.zip" download>客户端源码 <small>35 MB ↓</small></a>
+<a href="PenguinHarness-MiniCPM5.patch" download>上游补丁 <small>107 KB ↓</small></a>
+<a href="penguin-local-minicpm5-0.1.0-preview.1.tgz" download>独立 Node.js 库 <small>18 KB ↓</small></a>
+<a href="README.md">安装与维护说明 <small>MD ↗</small></a>
+</div>
+<p class="sub">预览包未签名，使用独立数据目录。首次另下模型和引擎，CPU 约 1.59 GB，CUDA 约 2.34 GB。Q4 建议预留 6 GB 磁盘空间。</p>
+</aside>
+</div>
+<section>
+<div class="row"><h2>实际界面</h2><small>点击截图查看原图</small></div>
+<div class="photos">
+<a href="evidence/network.png"><img alt="模型目录、引擎目录，两个下载源的检测结果" src="evidence/network.png">自定义安装</a>
+<a href="evidence/issue.png"><img alt="模拟 GitHub 被拦截，模型源可连接" src="evidence/issue.png">单独拦截引擎源</a>
+<a href="evidence/pause.png"><img alt="暂停和继续下载" src="evidence/pause.png">暂停与继续</a>
+<a href="evidence/registered.png"><img alt="服务已注册到当前项目" src="evidence/registered.png">自动连接</a>
+<a href="evidence/reply.png"><img alt="本地模型的真实翻译结果" src="evidence/reply.png">本地翻译</a>
+<a href="evidence/stopped.png"><img alt="停止服务后可重新启动" src="evidence/stopped.png">停止与重启</a>
+<a href="evidence/offline.png"><img alt="禁止下载后重新启动，回答七乘十三" src="evidence/offline.png">禁用下载后重启</a>
+</div>
+</section>
+<section class="proof">
+<h2>验证范围</h2>
+<table><thead><tr><th>平台</th><th>后端</th><th>结果</th></tr></thead><tbody>
+<tr><td>Windows 11 x64</td><td>CUDA · Q4_K_M</td><td class="green">桌面端首次安装、翻译、工具调用与重启通过</td></tr>
+<tr><td>Windows 11 x64</td><td>CPU · Q4_K_M、Q8_0</td><td class="green">两种精度均完成真实推理，Q4 另测了下载恢复</td></tr>
+<tr><td>Windows 11 x64</td><td>Vulkan · Q4_K_M</td><td class="green">独立库完成推理与重启</td></tr>
+<tr><td>Ubuntu 24.04 x64 · WSL</td><td>CPU · Q4_K_M</td><td class="green">独立库完成推理与重启</td></tr>
+<tr><td>macOS arm64 · M4 目标</td><td>Metal</td><td class="amber">核对了包哈希和二进制架构，未上 M4 真机</td></tr>
+</tbody></table>
+<p>本次新增的 20 项测试和网页模型模块的 369 项测试均通过，两组有重叠。Windows 桌面套件通过 612 项、跳过 30 项，另有 6 项上游软链接测试因权限失败。该组 27 项在 Ubuntu 下全部通过。</p>
+<p class="sub">两段均来自实际客户端操作，使用独立测试账号与本机回环服务。完整演示里模型创建的公告草稿不可直接当作安装说明。首次下载需要联网。测试只阻止模型与引擎下载请求，未切断整机网络。</p>
+</section>
+<footer>PenguinHarness 0.2.23 · 上游 <code>2a8cddc</code> · 本地 <code>e1dba63</code> · llama.cpp b13304 · <a href="SHA256SUMS.txt">文件校验值</a></footer>
+</main>
+<script>
+const movies=[
+ {src:"PenguinHarness-OneClick.mp4",poster:"choice",label:"下载 48×，安装与启动 5×，对话原速。",chapters:[[0,"首次打开"],[5,"一键安装"],[11.8,"下载"],[21.1,"自动连接"],[26,"翻译对话"]]},
+ {src:"PenguinHarness-MiniCPM5-Demo.mp4",poster:"network",label:"下载 24×，安装与启动 3×，对话原速。",chapters:[[0,"首次打开"],[9,"自定义安装"],[19,"一键安装"],[22.6,"下载"],[39.7,"自动连接"],[44.3,"生成公告"]]}
+];
+const player=document.getElementById("movie");
+function select(i){
+ const movie=movies[i];
+ document.querySelectorAll("[data-clip]").forEach((b,k)=>b.setAttribute("aria-selected",String(k===i)));
+ if(player.getAttribute("src")!==movie.src){player.pause();player.poster="evidence/"+movie.poster+".png";player.src=movie.src;player.load();}
+ document.getElementById("open").href=movie.src;
+ document.getElementById("caption").textContent=movie.label;
+ document.getElementById("chapters").replaceChildren(...movie.chapters.map(([t,label])=>{
+  const b=document.createElement("button");b.textContent="0:"+String(Math.round(t)).padStart(2,"0")+"  "+label;
+  b.onclick=()=>{player.currentTime=t;player.play().catch(()=>{});};return b;
+ }));
+}
+document.querySelectorAll("[data-clip]").forEach(b=>b.onclick=()=>select(Number(b.dataset.clip)));
+select(0);
+</script></body></html>

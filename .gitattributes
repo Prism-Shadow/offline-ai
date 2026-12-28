@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.mp4 binary
+*.png binary
+*.tgz binary
+*.patch -text -whitespace
+preview/PenguinHarness-MiniCPM5-Source.zip binary
+preview/PenguinHarness-MiniCPM5-Windows-x64.zip filter=lfs diff=lfs merge=lfs -text

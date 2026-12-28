@@ -61,6 +61,17 @@ web_modules/
 
 # Output of 'npm pack'
 *.tgz
+!preview/penguin-local-minicpm5-0.1.0-preview.1.tgz
+
+# Local model data and runtime credentials
+*.gguf
+*.parts/
+server.key
+install.json
+*.key
+.offline-ai/
+test-data/
+penguin-b*-*/
 
 # Yarn Integrity file
 .yarn-integrity

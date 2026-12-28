@@ -1,0 +1,2868 @@
+diff --git a/library/model/src/web/models/default-models-layer.tsx b/library/model/src/web/models/default-models-layer.tsx
+index c7f827d0324b4d4415114f265eed907960fd5a2d..4e1e8c91590627117c6c66cfe4c0d5f84a4faa31 100644
+--- a/library/model/src/web/models/default-models-layer.tsx
++++ b/library/model/src/web/models/default-models-layer.tsx
+@@ -30,19 +30,23 @@ import {
+   usableChatModel,
+   S,
+   useAuth,
++  useLocale,
+   useProject,
+ } from "@prismshadow/penguin-web/internal";
+ import { ProjectDefaultModelsDialog } from "./default-models";
+ import { connectPath } from "./connect-link";
+ import { TOKENDANCE_PROVIDER_ID } from "./tokendance-banner";
++import { LocalModelDialog, localAvailable } from "./local-model";
++import { localCopy } from "./local-copy";
+ 
+ /**
+  * Where the layer is: nothing on screen; the guide; waiting for a key while the reader is on the
+  * Models page; the dialog, opened by the onboarding or by a request.
+  */
+-type Phase = "idle" | "guide" | "waiting" | "dialog";
++type Phase = "idle" | "guide" | "waiting" | "dialog" | "local";
+ 
+ export function DefaultModelsLayer() {
++  const local = localCopy(useLocale().locale);
+   /** The providers the guide offers to connect: each hands the Project a key through its own flow. */
+   const GUIDE_PROVIDERS = [TOKENDANCE_PROVIDER_ID, PENGUIN_GO_PROVIDER_ID] as const;
+   const navigate = useNavigate();
+@@ -149,21 +153,44 @@ export function DefaultModelsLayer() {
+       <ModelSetupGuide
+         open={phase === "guide" && (onChat || anywhere)}
+         title={S.defaultModels.guideTitle}
+-        body={S.defaultModels.guideBody}
+-        providers={GUIDE_PROVIDERS.map((id) => ({
+-          id,
+-          label: label(id),
+-          description:
+-            id === TOKENDANCE_PROVIDER_ID ? S.defaultModels.tokendance : S.defaultModels.penguinGo,
+-          connectLabel: S.defaultModels.connect,
+-          onConnect: () => toModels(connectPath(id)),
+-        }))}
++        body={localAvailable() ? local.guide : S.defaultModels.guideBody}
++        providers={[
++          ...GUIDE_PROVIDERS.map((id) => ({
++            id,
++            label: label(id),
++            description:
++              id === TOKENDANCE_PROVIDER_ID
++                ? S.defaultModels.tokendance
++                : S.defaultModels.penguinGo,
++            connectLabel: S.defaultModels.connect,
++            onConnect: () => toModels(connectPath(id)),
++          })),
++          ...(owner && localAvailable()
++            ? [
++                {
++                  id: "penguin-local",
++                  label: local.entry,
++                  description: local.caption,
++                  connectLabel: local.open,
++                  onConnect: () => setPhase("local"),
++                },
++              ]
++            : []),
++        ]}
+         keyText={S.defaultModels.keyText}
+         keyAction={{ label: S.defaultModels.keyAction, onClick: () => toModels("/models") }}
+         laterLabel={S.defaultModels.later}
+         onClose={close}
+         closeLabel={S.common.close}
+       />
++      {owner && phase === "local" && localAvailable() && (
++        <LocalModelDialog
++          key={"local-" + projectId}
++          projectId={projectId}
++          onBack={() => setPhase("guide")}
++          onClose={close}
++        />
++      )}
+       <ProjectDefaultModelsDialog
+         // A fresh read each time it opens, and nothing held across Projects.
+         key={projectId}
+diff --git a/library/model/src/web/models/local-connection.ts b/library/model/src/web/models/local-connection.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ace554364868a20b1457c99d06bdb9a54370554e
+--- /dev/null
++++ b/library/model/src/web/models/local-connection.ts
+@@ -0,0 +1,43 @@
++import type {
++  ModelUpdateEntry,
++  ModelsUpdateRequest,
++  ModelsResponse,
++} from "@prismshadow/penguin-server/api";
++import type { Snapshot } from "../../../../../packages/desktop/src/local-model/contract";
++
++export function localUpdate(
++  table: ModelsResponse,
++  rows: ModelUpdateEntry[],
++  state: Snapshot,
++): ModelsUpdateRequest {
++  if (
++    state.stage !== "ready" ||
++    !state.accessToken ||
++    !state.context ||
++    !state.origin ||
++    !/^http:\/\/127\.0\.0\.1:\d+$/.test(state.origin)
++  )
++    throw new Error("ENGINE_NOT_READY");
++  const ref = { provider: "penguin-local", modelId: "MiniCPM5-2B" };
++  const match = (row: typeof ref) => row.provider === ref.provider && row.modelId === ref.modelId;
++  const existing = table.models.find(match);
++  const baseUrl = state.origin + "/v1";
++  if (existing && existing.credential?.baseUrl !== baseUrl) throw new Error("CONFLICT");
++  const local: ModelUpdateEntry = {
++    ...ref,
++    displayName: "MiniCPM5-2B · Local",
++    baseUrl,
++    clientType: "openai-chat",
++    apiKey: state.accessToken,
++    vision: false,
++    audioInput: false,
++    contextWindow: state.context,
++    maxTokens: 4096,
++    pricing: { cacheRead: 0, cacheWrite: 0, output: 0 },
++  };
++  return {
++    models: [...rows.filter((row) => !match(row)), local],
++    defaultModel: table.defaultModel ?? ref,
++    visionModel: table.visionModel,
++  };
++}
+diff --git a/library/model/src/web/models/local-copy.ts b/library/model/src/web/models/local-copy.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..594152785d14145513214fedf55c2d2ac8dac046
+--- /dev/null
++++ b/library/model/src/web/models/local-copy.ts
+@@ -0,0 +1,194 @@
++const zh = {
++  name: "本地模型",
++  entry: "下载本地模型并使用",
++  caption: "在这台电脑上运行 MiniCPM5-2B，无需 API Key",
++  open: "下载",
++  guide: "选择一个模型供应商，或直接在这台电脑上运行模型。",
++  title: "安装本地模型",
++  automatic: "一键安装",
++  custom: "自定义安装",
++  recommended: "推荐",
++  customHelp: "选择模型精度、加速方式、下载源和存储位置",
++  memory: "可用内存",
++  gpu: "可用显存",
++  disk: "磁盘可用",
++  source: "模型下载源",
++  mirror: "第三方镜像",
++  official: "官方",
++  runtime: "推理后端",
++  quant: "模型精度",
++  model: "模型目录",
++  engine: "引擎目录",
++  select: "选择",
++  start: "开始安装",
++  download: "下载",
++  size: "预计下载",
++  speed: "下载速度",
++  eta: "预计剩余",
++  sec: "秒",
++  min: "分",
++  stats: "服务内存",
++  ram: "设备已用内存",
++  idle: "选择安装方式",
++  checking: "检查本地文件",
++  downloading: "正在下载",
++  verifying: "正在校验文件",
++  extracting: "正在安装引擎",
++  starting: "启动并测试推理",
++  ready: "本地模型已连接",
++  stopped: "本地服务已停止",
++  paused: "已暂停下载",
++  error: "安装未完成",
++  pause: "暂停",
++  resume: "继续下载",
++  retry: "重试",
++  customize: "调整安装选项",
++  back: "返回",
++  stop: "停止服务",
++  restart: "启动服务",
++  complete: "开始对话",
++  connect: "连接到当前项目",
++  connecting: "正在连接到企鹅",
++  check: "检测网络",
++  retrying: "分片重试合计",
++  default: "已设为当前项目的默认模型。",
++  saved: "已添加到模型列表，原默认模型保持不变。",
++  offline: "本地推理 · 无需云端密钥",
++  available: "服务已就绪",
++  unknown: "当前设备没有可用的引擎版本。",
++  later: "后台下载",
++  network: "请检查网络与系统代理，或切换模型下载源。已完成的分片会保留。",
++  engineNetwork:
++    "引擎下载失败。请检查系统代理能否访问 GitHub 及其发布文件，再点「重试」。切换模型源只影响模型文件。",
++  rangeNetwork:
++    "当前下载链路不支持分段请求。请更换网络或检查代理是否保留 Range 请求头，已完成的分片会保留。",
++  dnsNetwork: "无法解析下方域名。请检查网络、DNS 和系统代理，再点「检测网络」。",
++  tlsNetwork: "无法验证下载站点的证书。请检查系统时间和代理证书后重试。",
++  proxyNetwork: "代理连接或认证失败。请检查系统代理地址和登录状态，再点「检测网络」。",
++  space: "磁盘空间不足。请释放空间或更换安装目录。",
++  permission: "目录不可写，请选择有写入权限的文件夹。",
++  hash: "完整性校验失败。请切回官方源重新下载。",
++  memoryHint: "请关闭占用显存的程序，或选择 CPU 和 Q4 版本重试。",
++  conflict: "同名模型或文件已存在，已保留原配置。请检查模型列表或更换目录。",
++  port: "之前使用的本地端口被占用，请关闭占用程序后重试。",
++  badConfig: "安装记录不可用。请重新选择安装方式。",
++  tar: "请确认系统已安装 tar 并能正确解压下载文件。",
++  cpu: "CPU 通用",
++  prior: "下载完成后自动连接",
++  verify: "校验与安装",
++  link: "连接",
++  close: "关闭",
++  modelSize: "模型大小",
++  connectFail: "模型运行正常，但项目登记失败。请检查项目权限后重试。",
++  setup: "已下载的完整文件会自动复用。",
++  detail: "查看安装详情",
++  hide: "收起安装详情",
++};
++const en: typeof zh = {
++  name: "Local model",
++  entry: "Download and use a local model",
++  caption: "Run MiniCPM5-2B on this computer without an API key",
++  open: "Download",
++  guide: "Connect a provider or run a model on this computer.",
++  title: "Install a local model",
++  automatic: "One-click install",
++  custom: "Custom install",
++  recommended: "Recommended",
++  customHelp: "Choose precision, accelerator, source and storage folders",
++  memory: "Free RAM",
++  gpu: "Free VRAM",
++  disk: "Free disk",
++  source: "Model source",
++  mirror: "Third-party mirror",
++  official: "Official",
++  runtime: "Backend",
++  quant: "Precision",
++  model: "Model folder",
++  engine: "Engine folder",
++  select: "Choose",
++  start: "Install",
++  download: "Download",
++  size: "Download size",
++  speed: "Speed",
++  eta: "Time left",
++  sec: "s",
++  min: "m",
++  stats: "Server RAM",
++  ram: "System RAM used",
++  idle: "Choose an installation",
++  checking: "Checking files",
++  downloading: "Downloading",
++  verifying: "Verifying files",
++  extracting: "Installing runtime",
++  starting: "Testing inference",
++  ready: "Local model connected",
++  stopped: "Local service stopped",
++  paused: "Download paused",
++  error: "Installation incomplete",
++  pause: "Pause",
++  resume: "Resume",
++  retry: "Retry",
++  customize: "Change options",
++  back: "Back",
++  stop: "Stop service",
++  restart: "Start service",
++  complete: "Start chatting",
++  connect: "Connect to this project",
++  connecting: "Connecting to Penguin",
++  check: "Check network",
++  retrying: "Total part retries",
++  default: "Set as the default for this project.",
++  saved: "Added to Models. Your previous default is unchanged.",
++  offline: "Local inference · No cloud key",
++  available: "Service ready",
++  unknown: "No runtime for this device yet.",
++  later: "Run in background",
++  network:
++    "Check connectivity and your system proxy, or change the model source. Completed parts are saved.",
++  engineNetwork:
++    "Check that the system proxy allows GitHub and its release downloads, then retry. Changing the model source only affects the weights.",
++  rangeNetwork:
++    "This connection does not support byte ranges. Switch networks or check that the proxy forwards Range requests. Completed parts are saved.",
++  dnsNetwork:
++    "The host below could not be resolved. Check DNS and the system proxy, then run the network check.",
++  tlsNetwork:
++    "The download certificate could not be validated. Check the system time and proxy certificate.",
++  proxyNetwork:
++    "Proxy connection or authentication failed. Check the proxy address and sign-in, then run the network check.",
++  space: "Free up disk space or choose another folder.",
++  permission: "Choose a writable directory.",
++  hash: "Checksum failed. Retry with the official source.",
++  memoryHint: "Free up GPU memory or retry with CPU and Q4.",
++  conflict:
++    "An entry or file with this name exists. Review your models or choose another directory.",
++  port: "The saved port is busy. Close the other service and retry.",
++  badConfig: "The install record is unavailable. Choose an installation again.",
++  tar: "Check that tar is installed and can extract the release archive.",
++  cpu: "CPU",
++  prior: "Connect automatically after download",
++  verify: "Verify and install",
++  link: "Connect",
++  close: "Close",
++  modelSize: "Model size",
++  connectFail: "The model is running. Check project permissions and retry registration.",
++  setup: "Verified files will be reused.",
++  detail: "Show details",
++  hide: "Hide details",
++};
++export const localCopy = (locale: string) => (locale === "en" ? en : zh);
++export function hint(message: string, t: typeof zh) {
++  if (/DISK_SPACE/.test(message)) return t.space;
++  if (/PERMISSION|UNSAFE_PATH/.test(message)) return t.permission;
++  if (/SHA256/.test(message)) return t.hash;
++  if (/CONFLICT/.test(message)) return t.conflict;
++  if (/ENGINE_EXIT|MEMORY|INFERENCE|ENGINE_TIMEOUT/.test(message)) return t.memoryHint;
++  if (/TAR|tar.exe/.test(message)) return t.tar;
++  if (/EADDRINUSE|PORT/.test(message)) return t.port;
++  if (/CONFIG|MISSING/.test(message)) return t.badConfig;
++  if (/DNS/.test(message)) return t.dnsNetwork;
++  if (/TLS/.test(message)) return t.tlsNetwork;
++  if (/PROXY/.test(message)) return t.proxyNetwork;
++  if (/RANGE/.test(message)) return t.rangeNetwork;
++  if (message.includes("github.com")) return t.engineNetwork;
++  return t.network;
++}
+diff --git a/library/model/src/web/models/local-model.css b/library/model/src/web/models/local-model.css
+new file mode 100644
+index 0000000000000000000000000000000000000000..0b008eed67cdc3eabfe5576856857bdc437f432f
+--- /dev/null
++++ b/library/model/src/web/models/local-model.css
+@@ -0,0 +1,206 @@
++.ph-local {
++  --local-accent: light-dark(#087255, #56d9a4);
++  --local-tint: color-mix(in srgb, var(--local-accent) 8%, transparent);
++  --local-rule: color-mix(in srgb, currentColor 13%, transparent);
++  --local-quiet: color-mix(in srgb, currentColor 65%, transparent);
++  font-size: 14px;
++  line-height: 1.5;
++}
++.ph-local .hero {
++  display: flex;
++  align-items: center;
++  gap: 14px;
++  margin-bottom: 20px;
++}
++.ph-local .chip {
++  width: 50px;
++  height: 50px;
++  display: grid;
++  place-items: center;
++  background: var(--local-tint);
++  color: var(--local-accent);
++  border-radius: 15px;
++  flex-shrink: 0;
++}
++.ph-local .headline {
++  font-size: 19px;
++  font-weight: 620;
++  letter-spacing: -0.45px;
++}
++.ph-local .quiet {
++  color: var(--local-quiet);
++  font-size: 12px;
++}
++.ph-local .choice {
++  width: 100%;
++  text-align: start;
++  display: flex;
++  align-items: center;
++  gap: 12px;
++  padding: 16px;
++  border: 1px solid var(--local-rule);
++  border-radius: 14px;
++  margin-bottom: 10px;
++  cursor: pointer;
++  transition:
++    background 0.16s,
++    border-color 0.16s;
++}
++.ph-local .auto {
++  background: var(--local-tint);
++  border-color: color-mix(in srgb, var(--local-accent) 46%, transparent);
++}
++.ph-local .choice:hover,
++.ph-local .choice:focus-visible {
++  border-color: var(--local-accent);
++}
++.ph-local .choice svg {
++  flex-shrink: 0;
++}
++.ph-local .choice strong {
++  font-size: 15px;
++  font-weight: 600;
++}
++.ph-local .addon {
++  font-size: 11px;
++  background: var(--local-accent);
++  color: light-dark(#fff, #052d22);
++  margin-left: 8px;
++  padding: 2px 7px;
++  border-radius: 20px;
++}
++.ph-local .fill {
++  flex: 1;
++  min-width: 0;
++}
++.ph-local .device {
++  border-top: 1px solid var(--local-rule);
++  padding-top: 12px;
++  margin-top: 18px;
++}
++.ph-local .line {
++  display: flex;
++  justify-content: space-between;
++  align-items: center;
++  gap: 10px;
++}
++.ph-local .nowrap {
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++  min-width: 0;
++}
++.ph-local .stats {
++  display: grid;
++  grid-template-columns: repeat(3, minmax(0, 1fr));
++  gap: 10px;
++  margin-top: 14px;
++}
++.ph-local .stat {
++  font-size: 14px;
++  font-weight: 550;
++  font-variant-numeric: tabular-nums;
++}
++.ph-local .stage {
++  font-size: 15px;
++  font-weight: 600;
++}
++.ph-local .pct {
++  font-size: 24px;
++  font-variant-numeric: tabular-nums;
++  color: var(--local-accent);
++  letter-spacing: -0.5px;
++  font-weight: 620;
++}
++.ph-local .track {
++  height: 9px;
++  overflow: hidden;
++  border-radius: 10px;
++  background: var(--local-rule);
++  margin: 9px 0;
++}
++.ph-local .bar {
++  height: 100%;
++  background: var(--local-accent);
++  border-radius: inherit;
++  transition: width 300ms ease;
++}
++.ph-local .steps {
++  display: flex;
++  gap: 4px;
++  align-items: center;
++  justify-content: space-between;
++  margin-top: 20px;
++}
++.ph-local .steps i {
++  flex: 1;
++  height: 1px;
++  background: var(--local-rule);
++}
++.ph-local .ok {
++  color: var(--local-accent);
++  font-weight: 550;
++}
++.ph-local .section {
++  border: 1px solid var(--local-rule);
++  border-radius: 14px;
++  padding: 15px;
++}
++.ph-local .done {
++  background: var(--local-tint);
++  border-color: transparent;
++}
++.ph-local .field {
++  display: grid;
++  grid-template-columns: 95px minmax(0, 1fr) auto;
++  align-items: center;
++  gap: 9px;
++  font-size: 13px;
++  margin: 10px 0;
++}
++.ph-local .field select {
++  grid-column: 2 / 4;
++  padding: 7px;
++  border: 1px solid var(--local-rule);
++  border-radius: 8px;
++  background: transparent;
++  color: inherit;
++}
++.ph-local .field option {
++  background: Canvas;
++  color: CanvasText;
++}
++.ph-local .issues {
++  overflow-wrap: anywhere;
++  font-size: 13px;
++  margin: 12px 0;
++  padding: 12px;
++  border-radius: 12px;
++  background: color-mix(in srgb, #dc7a24 10%, transparent);
++}
++.ph-local .controls {
++  display: flex;
++  justify-content: flex-end;
++  gap: 9px;
++  margin-top: 17px;
++  align-items: center;
++  flex-wrap: wrap;
++}
++.ph-local .code {
++  font-family: ui-monospace, Consolas, monospace;
++  font-size: 12px;
++  overflow-wrap: anywhere;
++}
++@media (max-width: 415px) {
++  .ph-local .stats {
++    grid-template-columns: repeat(2, minmax(0, 1fr));
++  }
++  .ph-local .field {
++    grid-template-columns: 70px minmax(0, 1fr) auto;
++  }
++}
++@media (prefers-reduced-motion: reduce) {
++  .ph-local .bar {
++    transition: none;
++  }
++}
+diff --git a/library/model/src/web/models/local-model.tsx b/library/model/src/web/models/local-model.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..37d8d6924a284469782753f8a94c5636f8c61a0c
+--- /dev/null
++++ b/library/model/src/web/models/local-model.tsx
+@@ -0,0 +1,581 @@
++import { useEffect, useRef, useState } from "react";
++import { Button, Modal } from "@prismshadow/penguin-ui";
++import {
++  useLocale,
++  useAuth,
++  getModels,
++  putModels,
++  notifyModelsChanged,
++} from "@prismshadow/penguin-web/internal";
++import {
++  clearDraftModelRef,
++  dispatchChatDefaultsChanged,
++} from "@prismshadow/penguin-web/internal-hub";
++import type { ModelsResponse } from "@prismshadow/penguin-server/api";
++import type {
++  Invoke,
++  Options,
++  Snapshot,
++} from "../../../../../packages/desktop/src/local-model/contract";
++import { rowToEntry, toRow } from "./models-page";
++import { localUpdate } from "./local-connection";
++import { localCopy, hint } from "./local-copy";
++import "./local-model.css";
++
++declare global {
++  interface Window {
++    penguinLocalModel?: Invoke;
++  }
++}
++export function localAvailable() {
++  return (
++    typeof window !== "undefined" &&
++    typeof window.penguinLocalModel === "function" &&
++    !import.meta.env.PUBLIC_PRODUCT_DEMO
++  );
++}
++export const units = (n: number) =>
++  n >= 1e9
++    ? (n / 1e9).toFixed(2) + " GB"
++    : n >= 1e6
++      ? (n / 1e6).toFixed(1) + " MB"
++      : Math.ceil(n / 1e3) + " KB";
++function Icon({ name }: { name: "chip" | "arrow" | "sliders" | "bolt" | "done" }) {
++  const paths = {
++    chip: "M5 5h14v14H5z M9 9h6v6H9z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3",
++    arrow: "m9 6 6 6-6 6",
++    sliders: "M3 6h7m4 0h7M3 18h7m4 0h7M3 12h2m4 0h12M10 4h4v4h-4zM5 10h4v4H5zM10 16h4v4h-4z",
++    bolt: "M13 2 4 14h7l-1 8 10-12h-8z",
++    done: "m5 12 4 4 10-10",
++  };
++  return (
++    <svg
++      aria-hidden="true"
++      width={name === "chip" ? 27 : 19}
++      height={name === "chip" ? 27 : 19}
++      viewBox="0 0 24 24"
++      fill="none"
++      stroke="currentColor"
++      strokeWidth="1.7"
++      strokeLinejoin="round"
++      strokeLinecap="round"
++    >
++      <path d={paths[name]} />
++    </svg>
++  );
++}
++const active = (s: Snapshot) =>
++  ["checking", "downloading", "verifying", "extracting", "starting"].includes(s.stage);
++function Stat({ title, value }: { title: string; value: string }) {
++  return (
++    <div>
++      <div className="quiet">{title}</div>
++      <div className="stat">{value}</div>
++    </div>
++  );
++}
++
++export function LocalModelDialog({
++  projectId,
++  onClose,
++  onSaved,
++  onBack,
++}: {
++  projectId: string;
++  onClose: () => void;
++  onSaved?: (res: ModelsResponse) => void;
++  onBack?: () => void;
++}) {
++  const { locale } = useLocale(),
++    t = localCopy(locale);
++  const userId = useAuth().user?.userId;
++  const [snapshot, set] = useState<Snapshot>();
++  const [custom, customize] = useState(false);
++  const [prefs, edit] = useState<Options>();
++  const [pending, pendingAction] = useState(false);
++  const [notice, warn] = useState("");
++  const [linked, mark] = useState("");
++  const [binding, bind] = useState(false);
++  const [details, toggle] = useState(false);
++  const [hidden, hide] = useState(false);
++  const [requested, request] = useState(false);
++  const locked = useRef(false);
++  const latest = useRef(0);
++  const send = window.penguinLocalModel!;
++  useEffect(() => {
++    let mounted = true;
++    let timer: number;
++    async function poll() {
++      const current = latest.current;
++      try {
++        const next = await send("status");
++        if (mounted && current === latest.current) set(next);
++        if (mounted) timer = window.setTimeout(poll, active(next) ? 300 : 1600);
++      } catch (e) {
++        if (mounted) warn(String(e));
++      }
++    }
++    void poll();
++    return () => {
++      mounted = false;
++      window.clearTimeout(timer);
++    };
++  }, [send]);
++  async function action(op: Parameters<Invoke>[0], data?: Parameters<Invoke>[1]) {
++    if (pending) return;
++    pendingAction(true);
++    warn("");
++    latest.current++;
++    try {
++      const next = await send(op, data);
++      latest.current++;
++      set(next);
++      if (op === "install" || op === "resume" || op === "quick") {
++        customize(false);
++        edit(undefined);
++        request(true);
++        mark("");
++      }
++      if (op === "stop") {
++        request(false);
++        mark("");
++        edit(undefined);
++        customize(false);
++      }
++    } catch (e) {
++      warn(String(e));
++    } finally {
++      pendingAction(false);
++    }
++  }
++  async function connect(s: Snapshot) {
++    if (locked.current) return;
++    locked.current = true;
++    bind(true);
++    warn("");
++    try {
++      // Read after the download. The project table may have changed in the meantime.
++      const table = await getModels(projectId, null);
++      const body = localUpdate(
++        table,
++        table.models.map((m) => rowToEntry(toRow(m), table.providers[m.provider])),
++        s,
++      );
++      const result = await putModels(projectId, body);
++      onSaved?.(result);
++      notifyModelsChanged(projectId);
++      if (!table.defaultModel && result.defaultModel) {
++        if (userId) clearDraftModelRef(userId, projectId);
++        dispatchChatDefaultsChanged({ projectId, defaultModel: result.defaultModel });
++      }
++      mark(result.defaultModel?.provider === "penguin-local" ? t.default : t.saved);
++      hide(false);
++    } catch (e) {
++      warn(
++        (String(e).includes("CONFLICT") ? t.conflict : t.connectFail) +
++          " " +
++          String(e).slice(0, 180),
++      );
++      hide(false);
++    } finally {
++      bind(false);
++      request(false);
++      locked.current = false;
++    }
++  }
++  useEffect(() => {
++    if (!snapshot) return;
++    if (snapshot.stage === "error") hide(false);
++    if (
++      snapshot.stage === "ready" &&
++      requested &&
++      snapshot.activeProject === projectId &&
++      !linked &&
++      !locked.current
++    )
++      void connect(snapshot);
++  }, [snapshot, requested, projectId, linked]);
++  const s = snapshot;
++  const close = () => {
++    if (s && active(s)) {
++      hide(true);
++      return;
++    }
++    onClose();
++  };
++  if (!s)
++    return (
++      <Modal title={t.title} open onClose={onClose}>
++        {notice || t.checking}
++      </Modal>
++    );
++  const opts = prefs ?? s.options;
++  const quick = s.recommended;
++  const isReady = s.stage === "ready",
++    isIdle = s.stage === "idle",
++    busy = active(s);
++  const downloading = s.stage === "downloading";
++  const showPrefs = custom && !busy && !isReady;
++  const backend = (o: Options) =>
++    o.backend === "cpu" ? t.cpu : o.backend === "metal" ? "Apple Metal" : o.backend.toUpperCase();
++  const total = (o: Options) => units(s.sizes[o.quant] + s.sizes[o.backend]);
++  const eta = s.rate ? Math.ceil(Math.max(0, s.total - s.done) / s.rate) : 0;
++  const percent = Math.min(100, s.total ? (100 * s.done) / s.total : 0);
++  const install = (o: Options) => void action("install", { project: projectId, options: o });
++  const check = () => void action("diagnose", { options: opts });
++  const phase =
++    s.stage === "starting" || isReady
++      ? 2
++      : s.stage === "extracting" || (s.stage === "verifying" && percent >= 100)
++        ? 1
++        : 0;
++  if (hidden)
++    return (
++      <button
++        type="button"
++        className="fixed bottom-6 right-6 z-50 rounded-full bg-fg px-4 py-2 text-sm text-bg shadow-md"
++        onClick={() => hide(false)}
++      >
++        MiniCPM5-2B · {t[s.stage]} {percent.toFixed(0)}%
++      </button>
++    );
++  return (
++    <Modal
++      title={isReady ? t.name : t.title}
++      open
++      onClose={close}
++      closeLabel={t.close}
++      widthClass="sm:max-w-lg"
++    >
++      <div className="ph-local">
++        <div className="hero">
++          <div className="chip">
++            <Icon name="chip" />
++          </div>
++          <div className="fill">
++            <div className="headline">MiniCPM5-2B</div>
++            <div className="quiet">
++              OpenBMB · GGUF ·{" "}
++              {isIdle && !showPrefs ? t.offline : opts.quant + " · " + backend(opts)}
++            </div>
++          </div>
++        </div>
++        {!s.available.length ? (
++          <div className="issues">{t.unknown}</div>
++        ) : showPrefs ? (
++          <>
++            <label className="field">
++              {t.quant}
++              <select
++                value={opts.quant}
++                onChange={(e) => edit({ ...opts, quant: e.target.value as Options["quant"] })}
++              >
++                <option value="Q4_K_M">Q4_K_M · {units(s.sizes.Q4_K_M)}</option>
++                <option value="Q8_0">Q8_0 · {units(s.sizes.Q8_0)}</option>
++              </select>
++            </label>
++            <label className="field">
++              {t.runtime}
++              <select
++                value={opts.backend}
++                onChange={(e) => edit({ ...opts, backend: e.target.value as Options["backend"] })}
++              >
++                {s.available.map((b) => (
++                  <option key={b} value={b}>
++                    {backend({ ...opts, backend: b })} · {units(s.sizes[b])}
++                  </option>
++                ))}
++              </select>
++            </label>
++            <label className="field">
++              {t.source}
++              <select
++                value={opts.source}
++                onChange={(e) => edit({ ...opts, source: e.target.value as Options["source"] })}
++              >
++                <option value="official">Hugging Face · {t.official}</option>
++                <option value="mirror">hf-mirror.com · {t.mirror}</option>
++              </select>
++            </label>
++            {(["model", "engine"] as const).map((k) => (
++              <div key={k} className="field">
++                <span>{t[k]}</span>
++                <span dir="rtl" title={s.paths[k]} className="nowrap quiet">
++                  <bdi>{s.paths[k]}</bdi>
++                </span>
++                <Button
++                  size="sm"
++                  disabled={pending}
++                  onClick={() => void action("pick", { directory: k })}
++                >
++                  {t.select}
++                </Button>
++              </div>
++            ))}
++            <div className="line quiet">
++              <span>{t.setup}</span>
++              <Button size="sm" variant="ghost" disabled={pending} onClick={check}>
++                {t.check}
++              </Button>
++            </div>
++            <div className="controls">
++              <Button
++                size="sm"
++                onClick={() => {
++                  edit(undefined);
++                  customize(false);
++                }}
++              >
++                {t.back}
++              </Button>
++              <Button size="sm" variant="primary" disabled={pending} onClick={() => install(opts)}>
++                {t.start} · {total(opts)}
++              </Button>
++            </div>
++          </>
++        ) : isIdle ? (
++          <>
++            <button
++              type="button"
++              className="choice auto"
++              disabled={pending}
++              onClick={() => void action("quick", { project: projectId })}
++            >
++              <Icon name="bolt" />
++              <div className="fill">
++                <strong>{t.automatic}</strong>
++                <span className="addon">{t.recommended}</span>
++                <div className="quiet mt-1">
++                  {backend(quick)} · Q4_K_M · {t.size} {total(quick)}
++                </div>
++              </div>
++              <Icon name="arrow" />
++            </button>
++            <button
++              type="button"
++              className="choice"
++              disabled={pending}
++              onClick={() => customize(true)}
++            >
++              <Icon name="sliders" />
++              <div className="fill">
++                <strong>{t.custom}</strong>
++                <div className="quiet mt-1">{t.customHelp}</div>
++              </div>
++              <Icon name="arrow" />
++            </button>
++            <div className="quiet line">
++              {t.prior}
++              {onBack && (
++                <Button size="sm" variant="ghost" onClick={onBack}>
++                  {t.back}
++                </Button>
++              )}
++            </div>
++          </>
++        ) : isReady ? (
++          <>
++            <div className="section done">
++              <div className="line">
++                <strong className="ok">
++                  {linked ? t.ready : binding ? t.connecting : t.available}
++                </strong>
++                <Icon name="done" />
++              </div>
++              <div className="quiet mt-1">{linked || t.offline}</div>
++              <div className="code mt-3">
++                {s.origin}/v1 · {(s.context ?? 0) / 1024}K
++              </div>
++            </div>
++            <div className="controls">
++              <Button
++                size="sm"
++                variant="ghost"
++                disabled={binding || pending}
++                onClick={() => void action("stop")}
++              >
++                {t.stop}
++              </Button>
++              {linked ? (
++                <Button size="sm" variant="primary" onClick={onClose}>
++                  {onSaved ? t.close : t.complete}
++                </Button>
++              ) : (
++                <Button
++                  size="sm"
++                  variant="primary"
++                  loading={binding}
++                  onClick={() => void connect(s)}
++                >
++                  {t.connect}
++                </Button>
++              )}
++            </div>
++          </>
++        ) : s.stage === "stopped" ? (
++          <>
++            <div className="section">
++              <div className="stage">{t.stopped}</div>
++              <div className="quiet mt-1">{t.setup}</div>
++            </div>
++            <div className="controls">
++              <Button size="sm" onClick={() => customize(true)}>
++                {t.customize}
++              </Button>
++              <Button
++                size="sm"
++                variant="primary"
++                disabled={pending}
++                onClick={() => void action("resume", { project: projectId })}
++              >
++                {t.restart}
++              </Button>
++            </div>
++          </>
++        ) : (
++          <>
++            <div className="section">
++              <div className="line">
++                <div className="stage" role="status">
++                  {t[s.stage]}
++                </div>
++                <div className="pct">{percent.toFixed(1)}%</div>
++              </div>
++              <div
++                className="track"
++                role="progressbar"
++                aria-label={t.download}
++                aria-valuemin={0}
++                aria-valuemax={100}
++                aria-valuenow={Math.floor(percent)}
++              >
++                <div className="bar" style={{ width: percent + "%" }} />
++              </div>
++              <div className="line quiet">
++                <span className="nowrap" title={s.file}>
++                  {s.file ?? "llama.cpp"}
++                </span>
++                <span style={{ flexShrink: 0 }}>
++                  {units(s.done)} / {units(s.total)}
++                </span>
++              </div>
++              <div className="stats">
++                <Stat
++                  title={t.speed}
++                  value={downloading && s.rate > 0 ? units(s.rate) + "/s" : "—"}
++                />
++                <Stat
++                  title={t.eta}
++                  value={
++                    downloading && eta
++                      ? (eta >= 60 ? Math.floor(eta / 60) + t.min + " " : "") + (eta % 60) + t.sec
++                      : "—"
++                  }
++                />
++                <Stat title={t.disk} value={s.diskFree ? units(s.diskFree) : "—"} />
++              </div>
++              <div className="steps quiet">
++                <span className="ok">01 {t.download}</span>
++                <i />
++                <span className={phase >= 1 ? "ok" : ""}>02 {t.verify}</span>
++                <i />
++                <span className={phase === 2 ? "ok" : ""}>03 {t.link}</span>
++              </div>
++            </div>
++            {s.attempt ? (
++              <div className="quiet mt-1">
++                {t.retrying} · {s.attempt}
++              </div>
++            ) : null}
++            {s.error && (
++              <div role="alert" className="issues">
++                {hint(s.error, t)}
++                <div className="code">{s.error}</div>
++              </div>
++            )}
++            <div className="controls">
++              {busy ? (
++                <>
++                  <Button size="sm" variant="ghost" onClick={close}>
++                    {t.later}
++                  </Button>
++                  <Button size="sm" disabled={pending} onClick={() => void action("pause")}>
++                    {t.pause}
++                  </Button>
++                </>
++              ) : (
++                <>
++                  <Button size="sm" variant="ghost" disabled={pending} onClick={check}>
++                    {t.check}
++                  </Button>
++                  <Button size="sm" onClick={() => customize(true)}>
++                    {t.customize}
++                  </Button>
++                  <Button
++                    size="sm"
++                    variant="primary"
++                    disabled={pending}
++                    onClick={() => void action("resume", { project: projectId })}
++                  >
++                    {s.stage === "paused" ? t.resume : t.retry}
++                  </Button>
++                </>
++              )}
++            </div>
++          </>
++        )}
++        {notice && (
++          <div className="issues" role="alert">
++            {notice}
++          </div>
++        )}
++        {s.probes && !busy && !isReady && (!isIdle || showPrefs) && (
++          <div className="section mt-3">
++            {s.probes.map((p) => (
++              <div className="line quiet" key={p.host}>
++                <span>{p.host}</span>
++                <span className={p.error ? "" : "ok"}>{p.error ?? "✓ " + p.ms + " ms"}</span>
++              </div>
++            ))}
++          </div>
++        )}
++        <div className="device">
++          <div className="line">
++            <span className="quiet nowrap">{s.device}</span>
++            <button
++              className="quiet whitespace-nowrap cursor-pointer"
++              onClick={() => toggle(!details)}
++            >
++              {details ? t.hide : t.detail} {details ? "−" : "+"}
++            </button>
++          </div>
++          <div className="stats">
++            <Stat title={t.ram} value={units(s.memory - s.freeMemory)} />
++            <Stat title={t.memory} value={units(s.freeMemory)} />
++            {isReady && s.rss ? (
++              <Stat title={t.stats} value={units(s.rss)} />
++            ) : s.freeGpu != null ? (
++              <Stat title={t.gpu} value={units(s.freeGpu)} />
++            ) : (
++              <Stat title={t.modelSize} value={units(s.sizes[opts.quant])} />
++            )}
++          </div>
++          {details && (
++            <div className="quiet mt-3" style={{ overflowWrap: "anywhere" }}>
++              <div>
++                {t.model} · {s.paths.model}
++              </div>
++              <div>
++                {t.engine} · {s.paths.engine}
++              </div>
++              <div>
++                {t.source} · {opts.source === "mirror" ? "hf-mirror.com" : "huggingface.co"} ·
++                github.com/ggml-org
++              </div>
++            </div>
++          )}
++        </div>
++      </div>
++    </Modal>
++  );
++}
+diff --git a/library/model/src/web/models/models-page.tsx b/library/model/src/web/models/models-page.tsx
+index a897b66dbd0eb8097dd4bfedc8fcf6bbfd4f6cb8..78d129567d1983e53d932bcb96813e55796993b5 100644
+--- a/library/model/src/web/models/models-page.tsx
++++ b/library/model/src/web/models/models-page.tsx
+@@ -128,6 +128,8 @@ import {
+   useGuardedClose,
+ } from "@prismshadow/penguin-ui";
+ import * as api from "@prismshadow/penguin-web/internal";
++import { LocalModelDialog, localAvailable } from "./local-model";
++import { localCopy } from "./local-copy";
+ import {
+   ApiError,
+   S,
+@@ -943,6 +945,7 @@ const isModelGroupDrag = (e: ReactDragEvent): boolean =>
+ const DRAG_POINTER_QUERY = "(hover: hover) and (pointer: fine)";
+ 
+ export function ModelsPage() {
++  const [localOpen, setLocalOpen] = useState(false);
+   useDocumentTitle(S.models.title);
+   const { currentProject, agents } = useProject();
+   const projectId = currentProject?.projectId ?? null;
+@@ -1885,6 +1888,14 @@ export function ModelsPage() {
+           by side (per-model entry points still live in each group header); on narrow screens the
+           search takes its own row and the actions wrap below it, with a fixed search width at >=sm.
+           A member reads why nothing here is editable behind the title's "?". */}
++      {localOpen && isOwner && projectId && localAvailable() && (
++        <LocalModelDialog
++          key={projectId}
++          projectId={projectId}
++          onSaved={adopt}
++          onClose={() => setLocalOpen(false)}
++        />
++      )}
+       <PageHeader
+         title={S.models.title}
+         info={isOwner ? undefined : S.models.readOnlyHint}
+@@ -1898,6 +1909,11 @@ export function ModelsPage() {
+                 placeholder={S.models.searchPlaceholder}
+               />
+             </div>
++            {isOwner && localAvailable() && (
++              <Button size="sm" disabled={busy || rows === null} onClick={() => setLocalOpen(true)}>
++                {localCopy(locale).name}
++              </Button>
++            )}
+             {/* Every default at once: chat, the multimodal operations and the tools. */}
+             <Button size="sm" onClick={requestDefaultModels}>
+               {S.defaultModels.title}
+diff --git a/library/model/src/web/test/local-connection.test.ts b/library/model/src/web/test/local-connection.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..e2e12d5894d77dde46f7f20fbbb69efae076c1da
+--- /dev/null
++++ b/library/model/src/web/test/local-connection.test.ts
+@@ -0,0 +1,70 @@
++import { describe, it, expect } from "vitest";
++import { localUpdate } from "../models/local-connection";
++import { hint, localCopy } from "../models/local-copy";
++import type { ModelsResponse } from "@prismshadow/penguin-server/api";
++import type { Snapshot } from "../../../../../packages/desktop/src/local-model/contract";
++const ready = {
++  stage: "ready",
++  origin: "http://127.0.0.1:47017",
++  context: 65536,
++  accessToken: "fixture",
++} as Snapshot;
++const table: ModelsResponse = { models: [], providers: {} };
++describe("register local MiniCPM5", () => {
++  it("distinguishes runtime failures from model and proxy errors in both languages", () => {
++    for (const locale of ["zh", "en"]) {
++      const t = localCopy(locale);
++      expect(hint("github.com · net::ERR_BLOCKED_BY_CLIENT", t)).toBe(t.engineNetwork);
++      expect(hint("github.com · RANGE", t)).toBe(t.rangeNetwork);
++      expect(hint("huggingface.co · HTTP 403", t)).toBe(t.network);
++      expect(hint("github.com · PROXY", t)).toBe(t.proxyNetwork);
++      expect(hint("huggingface.co · TLS", t)).toBe(t.tlsNetwork);
++      expect(hint("github.com · DNS", t)).toBe(t.dnsNetwork);
++    }
++  });
++  it("selects the local service when there is no default", () => {
++    const body = localUpdate(table, [], ready);
++    expect(body.defaultModel).toEqual({ provider: "penguin-local", modelId: "MiniCPM5-2B" });
++    expect(body.models).toEqual([
++      expect.objectContaining({
++        baseUrl: ready.origin + "/v1",
++        vision: false,
++        clientType: "openai-chat",
++        contextWindow: 65536,
++        maxTokens: 4096,
++      }),
++    ]);
++  });
++  it("preserves the current default, vision binding and unrelated rows", () => {
++    const owner = { provider: "custom", modelId: "MiniCPM5-2B" };
++    const result = localUpdate(
++      { ...table, defaultModel: owner, visionModel: owner },
++      [owner],
++      ready,
++    );
++    expect(result.models).toHaveLength(2);
++    expect(result.models[0]).toEqual(owner);
++    expect(result.defaultModel).toEqual(owner);
++    expect(result.visionModel).toEqual(owner);
++    expect(result.providers).toBeUndefined();
++  });
++  it("is idempotent on the same endpoint and refuses collisions", () => {
++    const row = localUpdate(table, [], ready).models[0]!;
++    const model = {
++      ...row,
++      credential: { baseUrl: row.baseUrl },
++    } as ModelsResponse["models"][number];
++    const existing = { ...table, models: [model] };
++    expect(localUpdate(existing, [row], ready).models).toHaveLength(1);
++    expect(() =>
++      localUpdate(existing, [row], { ...ready, origin: "http://127.0.0.1:50000" }),
++    ).toThrow("CONFLICT");
++  });
++  it("refuses remote and unready endpoints", () => {
++    expect(() =>
++      localUpdate(table, [], { ...ready, origin: "http://127.0.0.1:1234@invalid.org" }),
++    ).toThrow();
++    expect(() => localUpdate(table, [], { ...ready, stage: "starting" })).toThrow();
++    expect(() => localUpdate(table, [], { ...ready, accessToken: undefined })).toThrow();
++  });
++});
+diff --git a/packages/desktop/LOCAL-MODEL.md b/packages/desktop/LOCAL-MODEL.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..7d9d02ccb87593b5b182e15f1294c42feb3a9959
+--- /dev/null
++++ b/packages/desktop/LOCAL-MODEL.md
+@@ -0,0 +1,75 @@
++# MiniCPM5-2B for PenguinHarness
++
++This preview adds a local option to the desktop first-run provider guide and the Models page. It uses the [OpenBMB GGUF files](https://huggingface.co/openbmb/MiniCPM5-2B-GGUF/tree/8ad02b786ab81e33d465e1c80562640c55ab2877) and [llama.cpp b13304](https://github.com/ggml-org/llama.cpp/releases/tag/b13304). The installer, process manager, and client adapter use TypeScript and native binaries. Users do not need Python, Node.js, or a cloud API key when using the desktop build.
++
++## Desktop integration
++
++1. Open a project as its owner. Choose **Download and use a local model** in the startup guide or **Local model** in Models.
++2. Choose **One-click install** for Q4_K_M, or **Custom install** to choose Q8_0, a backend, a source and separate model and runtime folders. The default paths are under the desktop profile's `local-model` folder. Allow at least 6 GB of free storage for Q4 or 9 GB for Q8 during installation.
++3. Wait for the checksum, extraction and inference check. The project gets a `penguin-local` model entry after those checks. Existing defaults and vision bindings stay in place. If a default already exists, select MiniCPM5-2B · Local in the composer.
++4. From Models, stop the service to release resources, restart it or change the installation. Exiting the app stops the worker. On the next launch an enabled service is restored from disk with downloads disabled. A stopped service stays stopped.
++
++The service binds only to 127.0.0.1. The project must run on this same machine. A desktop owner can install a model. This does not turn an arbitrary remote web client into a local inference host. Keep the profile private. It holds the service key in `server.key` and Penguin saves that credential with the model. Do not log the `accessToken` field of a ready snapshot. No local prompts are sent to a cloud LLM by this adapter. Individual Harness tools and external plugins can independently use the network.
++
++## Platform targets
++
++| OS and architecture | Recommended | Other options |
++| --- | --- | --- |
++| Windows x64 | CUDA if nvidia-smi reports at least 3,600 MiB free, otherwise CPU | Vulkan, CPU or CUDA 12.4 with its matching runtime library |
++| macOS arm64 | Metal | CPU using the arm64 package |
++| Linux x64 | CPU, Ubuntu-compatible glibc | No GPU runtime in this preview |
++
++The installer expects the platform tar tool. Use native arm64 on Apple Silicon. An incompatible driver or insufficient free GPU memory can still prevent startup. Retry with CPU and Q4. The client reports the real window of the running service, 32,768 tokens for CPU, Vulkan or Q8, and 65,536 for CUDA or Metal Q4. The agent's compaction settings are not changed. Inference uses the embedded chat template, one slot, reasoning off, Q8 KV cache, and a 600-second idle sleep.
++
++## Standalone SDK
++
++Use Node.js 22.15 or later. In a checkout with the workspace dependencies installed, run this from the repository root.
++
++```sh
++node packages/desktop/scripts/build-local-sdk.mjs ../local-sdk
++cd ../local-sdk
++node smoke.mjs ./test-data
++```
++
++The smoke test downloads the selected files to the test directory on its first run. Pass optional positional arguments after the data directory for backend, model folder, engine folder and quantization. To test Metal on a Mac, use `node smoke.mjs ./mac-test metal`. A successful run tests an unauthorized request, a real chat, exit, offline restore, and a second chat with the same port. Install the generated tarball via `npm install /path/to/penguin-local-minicpm5-0.1.0-preview.1.tgz` to use the library in another Node project.
++
++```js
++import { LocalEngine, modelId } from "penguin-local-minicpm5";
++import { resolve } from "node:path";
++const local = await LocalEngine.create(resolve("./penguin-data"));
++const timer = setInterval(() => {
++  const { stage, done, total, rate } = local.snapshot();
++  console.log(stage, done, total, rate);
++}, 1000);
++try {
++  local.start(local.state.recommended);
++  const s = await local.settled();
++  if (s.stage !== "ready") throw Error(s.error || s.stage);
++  const response = await fetch(s.origin + "/v1/chat/completions", {
++    method: "POST",
++    headers: {
++      "Content-Type": "application/json",
++      Authorization: "Bearer " + s.accessToken
++    },
++    body: JSON.stringify({
++      model: modelId, max_tokens: 128,
++      messages: [{role: "user", content: "你好，企鹅。"}]
++    })
++  });
++  if (!response.ok) throw Error(String(response.status));
++  console.log((await response.json()).choices[0].message.content);
++} finally {
++  clearInterval(timer);
++  await local.stop();
++}
++```
++
++Use `setDirectory("model", absolutePath)` and `setDirectory("engine", absolutePath)` before starting. Use `diagnostics(options)` to check the two sources. `pause()` cancels active work. After `settled()`, call `start(options)` to reuse complete parts. `stop()` disables automatic restore. `close()` is the application-exit hook and preserves the enabled state. Call `restore()` followed by `settled()` at startup. Use one manager per profile.
++
++## Download behavior and recovery
++
++- The desktop uses Electron networking for the system proxy. The standalone SDK accepts a fetch-compatible transport as the second argument to `create`. A third-party model mirror requires an explicit choice and must pass the same SHA-256. Engine releases always come from GitHub.
++- Six workers request 8 MiB parts, retry transient errors up to three times, require exact ranges and verify the assembled file against its pinned SHA-256. A proxy returning a whole file in response to a range probe is reported. DNS, proxy, TLS, timeout, HTTP and disk errors have separate codes.
++- A conflicting file is never overwritten during normal installation. Choose a different directory if the expected name already exists with a different hash. Fully verified archives remain cached to support offline recovery. The service inventories extracted binaries and libraries on restart and uses a new staging directory if they changed.
++- The saved port must be free on restart. A conflicting project endpoint is not overwritten. Project registration needs the active owner session. If you switched away while downloading, reopen Local model and connect it to the intended project.
++- The native upstream distributions, quantized weights, drivers and their terms are separate from this SDK. The SDK does not include a model or a runtime. This is a community preview with no public release or signing.
+diff --git a/packages/desktop/scripts/build-local-sdk.mjs b/packages/desktop/scripts/build-local-sdk.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..639ec87d4a7129ebc2d85e2ffe0de0bc1fa2a9d0
+--- /dev/null
++++ b/packages/desktop/scripts/build-local-sdk.mjs
+@@ -0,0 +1,65 @@
++/** Bundle only the native runtime manager. No Electron or npm runtime dependencies. */
++import { build } from "esbuild";
++import { copyFile, mkdir, writeFile } from "node:fs/promises";
++import { dirname, join, resolve } from "node:path";
++import { fileURLToPath } from "node:url";
++import ts from "typescript";
++
++const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
++const src = join(root, "packages/desktop/src/local-model");
++const entry = join(src, "index.ts");
++const outDir = resolve(process.argv[2] || join(root, "packages/desktop/local-sdk"));
++await mkdir(outDir, { recursive: true });
++await build({
++  bundle: true,
++  platform: "node",
++  target: "node22",
++  format: "esm",
++  entryPoints: [entry],
++  outfile: join(outDir, "index.js"),
++});
++const project = ts.createProgram([entry], {
++  rootDir: src,
++  outDir,
++  target: ts.ScriptTarget.ES2023,
++  lib: ["lib.es2023.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts", "lib.dom.asynciterable.d.ts"],
++  typeRoots: [join(root, "node_modules/@types")],
++  types: ["node"],
++  module: ts.ModuleKind.NodeNext,
++  moduleResolution: ts.ModuleResolutionKind.NodeNext,
++  strict: true,
++  skipLibCheck: true,
++  declaration: true,
++  emitDeclarationOnly: true,
++});
++const errors = ts.getPreEmitDiagnostics(project).concat(project.emit().diagnostics);
++if (errors.length)
++  throw Error(
++    ts.formatDiagnostics(errors, {
++      getCanonicalFileName: (s) => s,
++      getCurrentDirectory: () => root,
++      getNewLine: () => "\n",
++    }),
++  );
++await writeFile(
++  join(outDir, "package.json"),
++  JSON.stringify(
++    {
++      name: "penguin-local-minicpm5",
++      version: "0.1.0-preview.1",
++      private: true,
++      license: "Apache-2.0",
++      type: "module",
++      engines: { node: ">=22.15" },
++      main: "./index.js",
++      types: "./index.d.ts",
++      exports: { ".": { types: "./index.d.ts", import: "./index.js" } },
++    },
++    null,
++    2,
++  ) + "\n",
++);
++await copyFile(join(root, "LICENSE"), join(outDir, "LICENSE"));
++await copyFile(join(root, "packages/desktop/scripts/smoke-local.mjs"), join(outDir, "smoke.mjs"));
++await copyFile(join(root, "packages/desktop/LOCAL-MODEL.md"), join(outDir, "README.md"));
++console.log("Wrote local SDK to", outDir);
+diff --git a/packages/desktop/scripts/smoke-local.mjs b/packages/desktop/scripts/smoke-local.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..cfd0b78cf1bd771af1f372863ef709ecab3620ae
+--- /dev/null
++++ b/packages/desktop/scripts/smoke-local.mjs
+@@ -0,0 +1,87 @@
++/** Run this copy inside the generated SDK. All credentials stay local. */
++import { LocalEngine, modelId } from "./index.js";
++import { resolve } from "node:path";
++import assert from "node:assert/strict";
++const [folder, backend, modelDir, engineDir, quant] = process.argv.slice(2);
++if (!folder)
++  throw Error(
++    "Usage: node smoke.mjs DATA_DIR [cpu|cuda|metal|vulkan] [MODEL_DIR] [ENGINE_DIR] [Q4_K_M|Q8_0]",
++  );
++const home = resolve(folder);
++const engine = await LocalEngine.create(home);
++const options = { ...engine.state.recommended };
++if (backend) options.backend = backend;
++if (quant) options.quant = quant;
++if (modelDir) engine.setDirectory("model", resolve(modelDir));
++if (engineDir) engine.setDirectory("engine", resolve(engineDir));
++let restarted;
++const timer = setInterval(() => {
++  const { stage, done, total, rate } = (restarted ?? engine).snapshot();
++  console.log(
++    stage,
++    Math.round(done / 1e6),
++    "/",
++    Math.ceil(total / 1e6),
++    "MB",
++    (rate / 1e6).toFixed(1),
++    "MB/s",
++  );
++}, 2000);
++const query = async (s) => {
++  assert.equal(s.stage, "ready", s.error || s.stage);
++  const url = s.origin + "/v1/chat/completions";
++  const data = JSON.stringify({
++    model: modelId,
++    temperature: 0,
++    max_tokens: 32,
++    messages: [{ role: "user", content: "只回答 23 加 19 的结果。" }],
++  });
++  const call = (token) =>
++    fetch(url, {
++      method: "POST",
++      headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
++      body: data,
++      signal: AbortSignal.timeout(90000),
++    });
++  const denied = await call("wrong-test-token");
++  await denied.body?.cancel();
++  assert.equal(denied.status, 401);
++  const reply = await call(s.accessToken);
++  assert.equal(reply.status, 200);
++  const result = await reply.json();
++  const answer = result.choices[0].message.content;
++  console.log(
++    process.platform,
++    process.arch,
++    options.backend,
++    options.quant,
++    s.context,
++    result.model,
++    answer,
++  );
++  assert.match(answer, /42/);
++};
++let attempts = 0;
++try {
++  engine.start(options);
++  const state = await engine.settled();
++  await query(state);
++  await engine.close();
++  assert.equal(engine.snapshot().stage, "stopped");
++  assert.equal(engine.snapshot().accessToken, undefined);
++  restarted = await LocalEngine.create(home, async () => {
++    attempts++;
++    throw Error("Offline restore may not download");
++  });
++  restarted.restore();
++  const restored = await restarted.settled();
++  assert.equal(restored.origin, state.origin);
++  assert.ok(restored.accessToken === state.accessToken);
++  await query(restored);
++  assert.equal(attempts, 0);
++  console.log("PASS: authenticated chat and restore without downloading");
++} finally {
++  clearInterval(timer);
++  await engine.close();
++  if (restarted) await restarted.stop();
++}
+diff --git a/packages/desktop/src/local-model/catalog.ts b/packages/desktop/src/local-model/catalog.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..03a86db120defaf06bae2919bc7e8101f90a1cb3
+--- /dev/null
++++ b/packages/desktop/src/local-model/catalog.ts
+@@ -0,0 +1,106 @@
++import type { Backend, Options, Quant, Source } from "./contract.js";
++
++export interface Asset {
++  name: string;
++  url: string;
++  bytes: number;
++  sha: string;
++}
++export const modelId = "MiniCPM5-2B";
++export const build = "b13304";
++const release = "https://github.com/ggml-org/llama.cpp/releases/download/" + build + "/";
++const revision = "8ad02b786ab81e33d465e1c80562640c55ab2877";
++
++export function weights(q: Quant, source: Source): Asset {
++  const name = modelId + "-" + q + ".gguf";
++  const host = source === "mirror" ? "hf-mirror.com" : "huggingface.co";
++  return {
++    name,
++    url: "https://" + host + "/openbmb/MiniCPM5-2B-GGUF/resolve/" + revision + "/" + name,
++    bytes: q === "Q8_0" ? 2679710688 : 1561318368,
++    sha:
++      q === "Q8_0"
++        ? "c5415f8989bf88a8288f1b55a3cc371af53c07b0faa220a63bd7a990cfaba078"
++        : "ec2d5801640099e97d8d7e8003ad4d81f336e757811f03a26173dddf386602fd",
++  };
++}
++const binary = (
++  suffix: string,
++  bytes: number,
++  sha: string,
++  prefix = "llama-" + build + "-bin-",
++): Asset => {
++  const name = prefix + suffix;
++  return { name, url: release + name, bytes, sha };
++};
++const assets = {
++  cuda: binary(
++    "win-cuda-12.4-x64.zip",
++    387271575,
++    "5d35bc5d631b88859768ae503b15653533b0c1d65236a76dd5cfe05e9b150ef0",
++  ),
++  cudart: binary(
++    "win-cuda-12.4-x64.zip",
++    391443627,
++    "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6",
++    "cudart-llama-bin-",
++  ),
++  vulkan: binary(
++    "win-vulkan-x64.zip",
++    30533185,
++    "d1921e88a33f0d43b6a81cfd2703cecb46fa418c3a126834a6bcf7314f21f1ef",
++  ),
++  windows: binary(
++    "win-cpu-x64.zip",
++    27307322,
++    "8faafd3b3c02daf102bfcfba21714a6299b1d71511fea34f28cf6c262e90dead",
++  ),
++  linux: binary(
++    "ubuntu-x64.tar.gz",
++    24341592,
++    "d7de277f65d7238fd8751d9e784e20a87e6db1b2c89204f0d042378ad310c805",
++  ),
++  metal: binary(
++    "macos-arm64.tar.gz",
++    17586324,
++    "6c4d5ed3789979c6fc1849fea865f81e1bb3cc076eda7c2dfeb5b8a00e27f769",
++  ),
++};
++export const sizes = {
++  Q4_K_M: weights("Q4_K_M", "official").bytes,
++  Q8_0: weights("Q8_0", "official").bytes,
++  cuda: assets.cuda.bytes + assets.cudart.bytes,
++  metal: assets.metal.bytes,
++  vulkan: assets.vulkan.bytes,
++  cpu: process.platform === "win32" ? assets.windows.bytes : assets.linux.bytes,
++};
++export function plan(platform: string, arch: string, freeGpu = 0) {
++  const available: Backend[] =
++    platform === "win32" && arch === "x64"
++      ? ["cpu", "cuda", "vulkan"]
++      : platform === "linux" && arch === "x64"
++        ? ["cpu"]
++        : platform === "darwin" && arch === "arm64"
++          ? ["metal", "cpu"]
++          : [];
++  const recommended: Options = {
++    backend: available.includes("cuda") && freeGpu >= 3600 ? "cuda" : (available[0] ?? "cpu"),
++    quant: "Q4_K_M",
++    source: "official",
++  };
++  return { available, recommended };
++}
++export function runtime(platform: string, b: Backend) {
++  if (platform === "darwin") return [assets.metal];
++  if (platform === "linux") return [assets.linux];
++  if (b === "cuda") return [assets.cuda, assets.cudart];
++  return [b === "vulkan" ? assets.vulkan : assets.windows];
++}
++export function valid(o: Options, choices: Backend[]) {
++  return (
++    o &&
++    choices.includes(o.backend) &&
++    (o.quant === "Q4_K_M" || o.quant === "Q8_0") &&
++    (o.source === "official" || o.source === "mirror")
++  );
++}
+diff --git a/packages/desktop/src/local-model/contract.ts b/packages/desktop/src/local-model/contract.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6cb2890d7bc87795e429d4ebe6f9e6813c84bac7
+--- /dev/null
++++ b/packages/desktop/src/local-model/contract.ts
+@@ -0,0 +1,55 @@
++/** Renderer-safe contract. No arbitrary path, process arguments, port or URL crosses IPC. */
++export type Backend = "cuda" | "vulkan" | "cpu" | "metal";
++export type Quant = "Q4_K_M" | "Q8_0";
++export type Source = "official" | "mirror";
++export interface Options {
++  backend: Backend;
++  quant: Quant;
++  source: Source;
++}
++export type Stage =
++  | "idle"
++  | "checking"
++  | "downloading"
++  | "verifying"
++  | "extracting"
++  | "starting"
++  | "ready"
++  | "error"
++  | "paused"
++  | "stopped";
++export type Directory = "model" | "engine";
++export interface Snapshot {
++  stage: Stage;
++  options: Options;
++  recommended: Options;
++  available: Backend[];
++  paths: Record<Directory, string>;
++  sizes: Record<Backend | Quant, number>;
++  device: string;
++  memory: number;
++  freeMemory: number;
++  gpuMemory?: number;
++  freeGpu?: number;
++  rss?: number;
++  diskFree?: number;
++  done: number;
++  total: number;
++  rate: number;
++  file?: string;
++  attempt?: number;
++  error?: string;
++  /** Only on a ready service. Pass to Penguin's credential store, never to logs. */
++  accessToken?: string;
++  origin?: string;
++  context?: number;
++  activeProject?: string;
++  probes?: { host: string; ms: number; error?: string }[];
++}
++export type Operation =
++  "status" | "install" | "pause" | "stop" | "resume" | "diagnose" | "pick" | "quick";
++export type Invoke = (
++  op: Operation,
++  arg?: { project?: string; options?: Options; directory?: Directory },
++) => Promise<Snapshot>;
++export const channel = "penguin-local:manage";
+diff --git a/packages/desktop/src/local-model/engine.ts b/packages/desktop/src/local-model/engine.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f897c76a731d7e74d00c13ad21d8ed34cd8be7fc
+--- /dev/null
++++ b/packages/desktop/src/local-model/engine.ts
+@@ -0,0 +1,587 @@
++import { spawn, execFile, type ChildProcess } from "node:child_process";
++import { promisify } from "node:util";
++import { totalmem, freemem, cpus } from "node:os";
++import { join, dirname, basename } from "node:path";
++import { createHash, randomBytes } from "node:crypto";
++import { createReadStream } from "node:fs";
++import {
++  stat,
++  mkdir,
++  statfs,
++  readFile,
++  writeFile,
++  rename,
++  rm,
++  mkdtemp,
++  lstat,
++  readdir,
++  readlink,
++} from "node:fs/promises";
++import { createServer } from "node:net";
++import { setTimeout as wait } from "node:timers/promises";
++import { modelId, plan, sizes, valid, runtime, weights, build } from "./catalog.js";
++import { download, failure, probe, type Transport } from "./transfer.js";
++import type { Options, Snapshot, Directory } from "./contract.js";
++
++const exec = promisify(execFile);
++const win = process.platform === "win32";
++const MiB = 1024 * 1024;
++const host = "127.0.0.1";
++const serverName = win ? "llama-server.exe" : "llama-server";
++const quiet = { windowsHide: true, timeout: 4000 };
++const executable = (name: string) =>
++  win ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", name + ".exe") : name;
++type Prefs = Pick<Snapshot, "options" | "paths"> & { port: number; enabled: boolean };
++
++async function localCredential(path: string) {
++  try {
++    await writeFile(path, randomBytes(32).toString("hex") + "\n", { flag: "wx", mode: 0o600 });
++  } catch (e) {
++    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
++  }
++  const info = await lstat(path);
++  if (!info.isFile() || info.size !== 65) throw new Error("CONFIG");
++  const key = (await readFile(path, "utf8")).trim();
++  if (!/^[0-9a-f]{64}$/.test(key)) throw new Error("CONFIG");
++  return key;
++}
++
++async function gpu() {
++  if (!win) return;
++  try {
++    const { stdout } = await exec(
++      "nvidia-smi.exe",
++      ["--query-gpu=name,memory.total,memory.free", "--format=csv,noheader,nounits"],
++      quiet,
++    );
++    const [name, total, free] = stdout.split(/\r?\n/)[0]!.split(/,\s*/);
++    if (name && total && free)
++      return { device: name, gpuMemory: Number(total) * MiB, freeGpu: Number(free) * MiB };
++  } catch {
++    /* CPU remains available. */
++  }
++}
++async function footprint(pid: number) {
++  try {
++    if (win) {
++      const { stdout } = await exec(
++        executable("tasklist"),
++        ["/FI", "PID eq " + pid, "/FO", "CSV", "/NH"],
++        quiet,
++      );
++      const kb = stdout.split('","')[4]?.replace(/\D/g, "");
++      return kb ? Number(kb) * 1024 : undefined;
++    }
++    const { stdout } = await exec("ps", ["-p", String(pid), "-o", "rss="], quiet);
++    return Number(stdout.trim()) * 1024;
++  } catch {
++    return undefined;
++  }
++}
++
++export async function choosePort(requested = 0): Promise<number> {
++  return new Promise((resolve, reject) => {
++    const s = createServer();
++    s.on("error", reject);
++    s.listen(requested, host, () => {
++      const info = s.address();
++      s.close(() =>
++        typeof info === "object" && info ? resolve(info.port) : reject(new Error("PORT")),
++      );
++    });
++  });
++}
++
++// Include file names, relative symlink targets and every DLL. Checking only
++// llama-server would miss a replaced accelerator library or a new search hit.
++export async function inventory(dir: string, signal: AbortSignal): Promise<string> {
++  if (!(await lstat(dir)).isDirectory()) throw new Error("UNSAFE_PATH");
++  const hash = createHash("sha256");
++  for (const name of (await readdir(dir)).sort()) {
++    signal.throwIfAborted();
++    const path = join(dir, name);
++    const info = await lstat(path);
++    if (info.isFile()) {
++      hash.update(JSON.stringify([name, "file", info.size]));
++      for await (const data of createReadStream(path, { signal, highWaterMark: 1024 * 1024 }))
++        hash.update(data);
++    } else if (info.isSymbolicLink())
++      hash.update(JSON.stringify([name, "link", await readlink(path)]));
++    else if (info.isDirectory())
++      hash.update(JSON.stringify([name, "dir", await inventory(path, signal)]));
++    else throw new Error("UNSAFE_PATH");
++  }
++  return hash.digest("hex");
++}
++async function unpack(
++  files: string[],
++  base: string,
++  signal: AbortSignal,
++  record: string,
++  required: number,
++) {
++  const server = (folder: string) => join(folder, ...(win ? [] : ["llama-" + build]), serverName);
++  try {
++    const saved = JSON.parse(await readFile(record, "utf8"));
++    if (
++      saved.base === base &&
++      typeof saved.name === "string" &&
++      /^runtime-[a-zA-Z0-9]{6}$/.test(saved.name)
++    ) {
++      const folder = join(base, saved.name);
++      if ((await inventory(folder, signal)) === saved.sha && (await lstat(server(folder))).isFile())
++        return server(folder);
++    }
++  } catch {
++    signal.throwIfAborted();
++  }
++  const space = await statfs(base);
++  if (space.bavail * space.bsize < required) throw new Error("DISK_SPACE");
++  // Only the fixed, hash-checked release archives reach tar. Extract into an
++  // empty directory so stray DLLs in the user-selected folder cannot be loaded.
++  const folder = await mkdtemp(join(base, "runtime-"));
++  try {
++    for (const file of files) {
++      await exec(executable("tar"), ["-xf", file, "-C", folder], {
++        windowsHide: true,
++        timeout: 180000,
++        signal,
++      });
++    }
++    const path = server(folder);
++    if (!(await lstat(path)).isFile()) throw new Error("BAD_ARCHIVE");
++    const sha = await inventory(folder, signal);
++    await mkdir(dirname(record), { recursive: true });
++    await writeFile(record + ".new", JSON.stringify({ base, name: basename(folder), sha }), {
++      mode: 0o600,
++    });
++    await rename(record + ".new", record);
++    return path;
++  } catch (e) {
++    await rm(folder, { recursive: true, force: true }).catch(() => {});
++    if ((e as NodeJS.ErrnoException).code === "ENOENT") throw new Error("TAR");
++    throw e;
++  }
++}
++
++export class LocalEngine {
++  state: Snapshot;
++  private readonly config: string;
++  private readonly defaults: Snapshot["paths"];
++  private ctrl?: AbortController;
++  private process?: ChildProcess;
++  private busy?: Promise<void>;
++  private closing?: Promise<void>;
++  private port = 0;
++  private restored = false;
++  private lastStats = 0;
++  private measuring = false;
++  private constructor(
++    readonly home: string,
++    private transport: Transport,
++    initial: Snapshot,
++  ) {
++    this.state = initial;
++    this.config = join(home, "install.json");
++    this.defaults = { ...initial.paths };
++  }
++  static async create(home: string, transport: Transport = fetch) {
++    const card = await gpu();
++    const { recommended, available } = plan(
++      process.platform,
++      process.arch,
++      (card?.freeGpu ?? 0) / MiB,
++    );
++    const state: Snapshot = {
++      stage: "idle",
++      options: { ...recommended },
++      recommended,
++      available,
++      sizes: { ...sizes },
++      paths: { model: join(home, "models"), engine: join(home, "engines") },
++      device:
++        card?.device ??
++        (process.platform === "darwin" ? "Apple Silicon" : (cpus()[0]?.model ?? process.arch)),
++      memory: totalmem(),
++      freeMemory: freemem(),
++      ...card,
++      total: 0,
++      rate: 0,
++      done: 0,
++    };
++    if (process.platform === "darwin") state.sizes.cpu = state.sizes.metal;
++    const service = new LocalEngine(home, transport, state);
++    try {
++      const stored = JSON.parse(await readFile(service.config, "utf8")) as Prefs;
++      if (
++        !valid(stored.options, available) ||
++        !Number.isInteger(stored.port) ||
++        stored.port < 1024 ||
++        stored.port > 65535 ||
++        typeof stored.paths.model !== "string" ||
++        typeof stored.paths.engine !== "string"
++      )
++        throw new Error("CONFIG");
++      state.options = stored.options;
++      state.paths = stored.paths;
++      state.stage = "stopped";
++      service.port = stored.port;
++      service.restored = stored.enabled;
++    } catch (e) {
++      if ((e as NodeJS.ErrnoException).code !== "ENOENT")
++        Object.assign(state, { stage: "error", error: "CONFIG" });
++    }
++    return service;
++  }
++  /** Never start an unattended download at boot. */
++  restore() {
++    if (this.restored) this.start(this.state.options, undefined, true);
++  }
++  get active() {
++    return Boolean(this.busy || this.closing);
++  }
++  get running() {
++    return Boolean(this.process);
++  }
++  get pid() {
++    return this.process?.pid;
++  }
++  reset() {
++    if (!this.active && !this.process) {
++      this.state.options = { ...this.state.recommended };
++      this.state.paths = { ...this.defaults };
++      this.state.probes = undefined;
++      this.state.stage = "idle";
++    }
++  }
++  setDirectory(key: Directory, path: string) {
++    if (!this.active && !this.process) this.state.paths[key] = path;
++  }
++  async diagnostics(options: Options) {
++    if (!valid(options, this.state.available)) throw new Error("OPTIONS");
++    this.state.probes = await Promise.all(
++      [runtime(process.platform, options.backend)[0]!, weights(options.quant, options.source)].map(
++        (file) => probe(file, this.transport),
++      ),
++    );
++    return this.state.probes;
++  }
++  snapshot() {
++    const now = Date.now();
++    if (!this.measuring && now - this.lastStats > 3000) {
++      this.lastStats = now;
++      this.measuring = true;
++      const pid = this.pid;
++      void Promise.all([pid ? footprint(pid) : undefined, this.state.gpuMemory ? gpu() : undefined])
++        .then(([rss, card]) => {
++          if (pid === this.pid) this.state.rss = rss;
++          this.state.freeMemory = freemem();
++          if (card) this.state.freeGpu = card.freeGpu;
++        })
++        .finally(() => {
++          this.measuring = false;
++        });
++    }
++    return structuredClone(this.state);
++  }
++  private async persist(enabled: boolean) {
++    if (!this.port) return;
++    const { options, paths } = this.state;
++    await mkdir(this.home, { recursive: true });
++    await writeFile(
++      this.config + ".new",
++      JSON.stringify({ options, paths, enabled, port: this.port }),
++      { mode: 0o600 },
++    );
++    await rename(this.config + ".new", this.config);
++  }
++  start(options: Options, project?: string, offline = false) {
++    if (!valid(options, this.state.available)) throw new Error("OPTIONS");
++    if (this.active || this.process) return;
++    const ctrl = new AbortController();
++    this.ctrl = ctrl;
++    const state = this.state;
++    Object.assign(state, {
++      options: { ...options },
++      activeProject: project,
++      stage: "checking",
++      error: undefined,
++      rate: 0,
++      done: 0,
++      total: 0,
++      attempt: 0,
++      origin: undefined,
++      accessToken: undefined,
++      probes: undefined,
++      context: undefined,
++      rss: undefined,
++      file: undefined,
++    });
++    this.busy = this.launch(ctrl.signal, offline)
++      .catch(async (e) => {
++        this.process?.kill();
++        this.process = undefined;
++        state.origin = undefined;
++        state.rate = 0;
++        if (ctrl.signal.aborted) {
++          state.stage = "paused";
++          return;
++        }
++        state.stage = "error";
++        state.error = failure(e);
++        if (
++          !offline &&
++          /github.com|huggingface.co|hf-mirror|NETWORK|RANGE|DNS|HTTP|PROXY|TLS|^TIMEOUT/.test(
++            state.error,
++          )
++        )
++          void this.diagnostics(state.options).catch(() => {});
++      })
++      .finally(() => {
++        this.busy = undefined;
++        this.ctrl = undefined;
++      });
++  }
++  async settled() {
++    await this.busy;
++    return this.snapshot();
++  }
++  pause() {
++    this.ctrl?.abort();
++  }
++  private async terminate() {
++    const child = this.process;
++    this.process = undefined;
++    this.state.origin = undefined;
++    this.state.accessToken = undefined;
++    this.state.rss = undefined;
++    if (child && child.exitCode === null) {
++      const gone = new Promise<void>((resolve) => child.once("exit", () => resolve()));
++      child.kill();
++      await Promise.race([gone, wait(3000, undefined, { ref: false })]);
++      if (child.exitCode === null && !child.signalCode) child.kill("SIGKILL");
++    }
++  }
++  stop() {
++    return this.finish(true);
++  }
++  /** Send the termination signal before yielding on Electron's will-quit path.
++   * Unlike stop(), a normal exit must not disable restore on next launch. */
++  close() {
++    return this.finish(false);
++  }
++  private finish(disable: boolean) {
++    if (this.closing) return this.closing;
++    this.pause();
++    const ended = this.terminate();
++    if (!this.busy) this.state.stage = "stopped";
++    this.closing = Promise.all([ended, this.busy])
++      .then(async () => {
++        this.state.stage = "stopped";
++        if (disable) {
++          this.restored = false;
++          await this.persist(false);
++        }
++      })
++      .finally(() => {
++        this.closing = undefined;
++      });
++    return this.closing;
++  }
++  private async launch(signal: AbortSignal, offline: boolean) {
++    const s = this.state,
++      o = s.options;
++    const engineRoot = join(s.paths.engine, "penguin-" + build + "-" + o.backend);
++    const items = [
++      ...runtime(process.platform, o.backend).map((asset) => ({ asset, folder: engineRoot })),
++      { asset: weights(o.quant, o.source), folder: s.paths.model },
++    ];
++    s.total = items.reduce((a, { asset }) => a + asset.bytes, 0);
++    this.port = await choosePort(this.port);
++    signal.throwIfAborted();
++    let base = 0;
++    const files: string[] = [];
++    for (const { asset, folder } of items) {
++      signal.throwIfAborted();
++      s.file = asset.name;
++      s.stage = "checking";
++      await mkdir(folder, { recursive: true });
++      const { bavail, bsize } = await statfs(folder);
++      s.diskFree = bavail * bsize;
++      const exists =
++        (await stat(join(folder, asset.name)).catch(() => undefined))?.size === asset.bytes;
++      if (!exists && offline) throw new Error("MISSING " + asset.name);
++      if (!exists && s.diskFree < asset.bytes * 2 + 128 * MiB) throw new Error("DISK_SPACE");
++      let start = Date.now(),
++        last = 0,
++        first = true;
++      const file = await download(
++        asset,
++        folder,
++        this.transport,
++        signal,
++        ({ bytes, attempt, verifying }) => {
++          s.stage = verifying ? "verifying" : "downloading";
++          s.done = base + bytes;
++          s.attempt = attempt;
++          const elapsed = Date.now() - start;
++          if (first) {
++            first = false;
++            last = bytes;
++            s.rate = 0;
++          }
++          if (elapsed > 600) {
++            const rate = Math.max(0, ((bytes - last) * 1000) / elapsed);
++            s.rate = s.rate ? 0.6 * s.rate + 0.4 * rate : rate;
++            start = Date.now();
++            last = bytes;
++          }
++        },
++      );
++      base += asset.bytes;
++      files.push(file);
++    }
++    signal.throwIfAborted();
++    s.stage = "extracting";
++    s.rate = 0;
++    s.file = undefined;
++    const model = files.pop()!;
++    const path = await unpack(
++      files,
++      engineRoot,
++      signal,
++      join(this.home, basename(engineRoot) + ".json"),
++      (o.backend === "cuda" ? 1600 : 200) * MiB,
++    );
++    const keyFile = join(this.home, "server.key");
++    const token = await localCredential(keyFile);
++    signal.throwIfAborted();
++    s.stage = "starting";
++    const env = { ...process.env };
++    for (const key of Object.keys(env))
++      if (key.toUpperCase().startsWith("LLAMA_ARG_")) delete env[key];
++    const cwd = dirname(path);
++    if (process.platform === "linux") env.LD_LIBRARY_PATH = cwd;
++    const cpu = o.backend === "cpu";
++    const context = cpu || o.backend === "vulkan" || o.quant === "Q8_0" ? 32768 : 65536;
++    const args = [
++      "-m",
++      model,
++      "-a",
++      modelId,
++      "--host",
++      host,
++      "--port",
++      String(this.port),
++      "--api-key-file",
++      keyFile,
++      "--cors-origins",
++      "http://" + host + ":" + this.port,
++      "--offline",
++      "--no-webui",
++      "--no-slots",
++      "--no-chat-input-special",
++      "--jinja",
++      "--reasoning",
++      "off",
++      "--parallel",
++      "1",
++      "--cache-prompt",
++      "--cache-ram",
++      "0",
++      "--no-cache-idle-slots",
++      "--no-context-shift",
++      "-c",
++      String(context),
++      "-ngl",
++      cpu ? "0" : "99",
++      "-t",
++      String(Math.max(1, Math.min(6, Math.floor(cpus().length / 2)))),
++      "--flash-attn",
++      "on",
++      "-ctk",
++      "q8_0",
++      "-ctv",
++      "q8_0",
++      "--min-p",
++      "0",
++      "--top-p",
++      "0.95",
++      "--temp",
++      "0.2",
++      "--sleep-idle-seconds",
++      "600",
++    ];
++    if (cpu) args.push("--device", "none");
++    const child = spawn(path, args, {
++      cwd,
++      windowsHide: true,
++      stdio: ["ignore", "ignore", "pipe"],
++      env,
++    });
++    this.process = child;
++    let exit = "";
++    let log = "";
++    child.stderr.on("data", (buf) => {
++      log = (log + String(buf)).slice(-2000);
++    });
++    const onExit = (message: string) => {
++      exit = message;
++      if (this.process !== child) return;
++      this.process = undefined;
++      if (s.stage === "ready") {
++        s.origin = undefined;
++        s.accessToken = undefined;
++        s.stage = "error";
++        s.error = message;
++      }
++    };
++    child.once("error", (e) => onExit(failure(e)));
++    child.once("exit", (code) =>
++      onExit(
++        (/out of memory|allocation failed/i.test(log) ? "MEMORY" : "ENGINE_EXIT") + " " + code,
++      ),
++    );
++    const origin = "http://" + host + ":" + this.port;
++    const headers = { Authorization: "Bearer " + token };
++    for (let i = 0; i < 400; i++) {
++      signal.throwIfAborted();
++      if (exit) throw new Error(exit);
++      const controller = AbortSignal.any([signal, AbortSignal.timeout(1200)]);
++      const result = await fetch(origin + "/v1/models", { headers, signal: controller }).catch(
++        () => undefined,
++      );
++      if (result?.ok) {
++        const list = (await result.json()) as { data: { id: string; meta: { n_ctx: number } }[] };
++        if (!list.data.some((m) => m.id === modelId && m.meta.n_ctx === context))
++          throw new Error("MODEL_ID");
++        const check = await fetch(origin + "/v1/chat/completions", {
++          headers: { ...headers, "Content-Type": "application/json" },
++          method: "POST",
++          body: JSON.stringify({
++            model: modelId,
++            messages: [{ role: "user", content: "1+1=" }],
++            max_tokens: 2,
++            temperature: 0,
++          }),
++          signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]),
++        });
++        if (!check.ok || !((await check.json()) as { choices: unknown[] }).choices?.length)
++          throw new Error("INFERENCE");
++        signal.throwIfAborted();
++        if (exit) throw new Error(exit);
++        await this.persist(true);
++        signal.throwIfAborted();
++        if (this.process !== child || exit) throw new Error(exit || "ENGINE_EXIT");
++        s.context = context;
++        s.origin = origin;
++        s.accessToken = token;
++        s.stage = "ready";
++        return;
++      }
++      await result?.body?.cancel().catch(() => {});
++      await wait(300, undefined, { signal });
++    }
++    throw new Error("ENGINE_TIMEOUT");
++  }
++}
+diff --git a/packages/desktop/src/local-model/index.ts b/packages/desktop/src/local-model/index.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..776af8a41c0f044f072d893f532ab410704a9331
+--- /dev/null
++++ b/packages/desktop/src/local-model/index.ts
+@@ -0,0 +1,6 @@
++/** Standalone Node.js entry. Electron is only required by ipc.ts. */
++export { LocalEngine } from "./engine.js";
++export { plan, build, modelId, runtime, weights } from "./catalog.js";
++export type { Asset } from "./catalog.js";
++export type { Transport } from "./transfer.js";
++export type { Backend, Directory, Options, Quant, Snapshot, Source, Stage } from "./contract.js";
+diff --git a/packages/desktop/src/local-model/ipc.ts b/packages/desktop/src/local-model/ipc.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f0bc23ead612675c8a7a03a83d8c351d1a6106d0
+--- /dev/null
++++ b/packages/desktop/src/local-model/ipc.ts
+@@ -0,0 +1,65 @@
++import { dialog, ipcMain, net, type IpcMainInvokeEvent, type WebContents } from "electron";
++import { LocalEngine } from "./engine.js";
++import { channel, type Invoke } from "./contract.js";
++
++export function bindLocalModel(
++  home: string,
++  ownPage: (event: IpcMainInvokeEvent) => WebContents | null,
++) {
++  let disposed = false;
++  const manager = LocalEngine.create(home, (url, opts) => net.fetch(url as string, opts)).then(
++    (service) => {
++      if (!disposed) service.restore();
++      return service;
++    },
++  );
++  ipcMain.handle(channel, async (event, ...args: Parameters<Invoke>) => {
++    if (disposed || !ownPage(event))
++      throw new Error("Local model requests must come from the desktop app.");
++    const service = await manager;
++    const [op, arg] = args;
++    switch (op) {
++      case "status":
++        break;
++      case "pick": {
++        const key = arg?.directory;
++        if (key !== "model" && key !== "engine") throw new Error("DIRECTORY");
++        if (service.active || service.running) break;
++        const result = await dialog.showOpenDialog({
++          properties: ["openDirectory", "createDirectory"],
++        });
++        if (!result.canceled && result.filePaths[0] && ownPage(event))
++          service.setDirectory(key, result.filePaths[0]);
++        break;
++      }
++      case "quick":
++      case "install":
++      case "resume": {
++        if (typeof arg?.project !== "string" || !arg.project || arg.project.length > 200)
++          throw new Error("PROJECT");
++        if (op === "quick") service.reset();
++        service.start(
++          op === "install" && arg.options ? arg.options : service.state.options,
++          arg.project,
++        );
++        break;
++      }
++      case "pause":
++        service.pause();
++        break;
++      case "stop":
++        await service.stop();
++        break;
++      case "diagnose":
++        await service.diagnostics(arg?.options ?? service.state.options);
++        break;
++      default:
++        throw new Error("OPERATION");
++    }
++    return service.snapshot();
++  });
++  return () => {
++    disposed = true;
++    void manager.then((service) => service.close());
++  };
++}
+diff --git a/packages/desktop/src/local-model/transfer.ts b/packages/desktop/src/local-model/transfer.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d082ed7a45764f67474e8071ab060a84a3f4cf44
+--- /dev/null
++++ b/packages/desktop/src/local-model/transfer.ts
+@@ -0,0 +1,206 @@
++import { createHash } from "node:crypto";
++import { createReadStream } from "node:fs";
++import { lstat, mkdir, open, rename, rm, stat } from "node:fs/promises";
++import { join } from "node:path";
++import { setTimeout as wait } from "node:timers/promises";
++import type { Asset } from "./catalog.js";
++
++export type Transport = typeof fetch;
++export type Transfer = { bytes: number; attempt: number; verifying: boolean };
++const chunk = 8 * 1024 * 1024;
++const codeOf = (e: unknown) => (e as NodeJS.ErrnoException)?.code;
++export function failure(e: unknown) {
++  const text = [codeOf((e as Error)?.cause), codeOf(e), (e as Error)?.message]
++    .filter(Boolean)
++    .join(" ");
++  if (/ENOSPC|DISK_SPACE/.test(text)) return "DISK_SPACE";
++  if (/EACCES|EPERM|EROFS/.test(text)) return "PERMISSION";
++  if (/ENOTFOUND|EAI_AGAIN|NAME_NOT_RESOLVED/.test(text)) return "DNS";
++  if (/CERT|TLS|SSL/.test(text)) return "TLS";
++  if (/TIMEOUT|timed out|Timeout/.test(text)) return "TIMEOUT";
++  if (/PROXY|407/.test(text)) return "PROXY";
++  if (
++    /ECONNREFUSED|ECONNRESET|OFFLINE|fetch failed|DISCONNECTED|network|socket|terminated/i.test(
++      text,
++    )
++  )
++    return "NETWORK";
++  return text.replace(/https?:\/\/[^\s]+/gi, "[URL]").slice(0, 200) || "NETWORK";
++}
++async function regular(file: string) {
++  const record = await lstat(file).catch((e) => {
++    if (codeOf(e) !== "ENOENT") throw e;
++    return undefined;
++  });
++  if (record && (!record.isFile() || record.nlink > 1)) throw new Error("UNSAFE_PATH");
++  return record;
++}
++export async function matches(file: string, asset: Asset, signal: AbortSignal) {
++  if ((await regular(file))?.size !== asset.bytes) return false;
++  const hash = createHash("sha256");
++  for await (const data of createReadStream(file, { signal, highWaterMark: 1024 * 1024 }))
++    hash.update(data);
++  return hash.digest("hex") === asset.sha;
++}
++function accepted(raw: string) {
++  const url = new URL(raw);
++  if (url.protocol !== "https:" && !(url.protocol === "http:" && url.hostname === "127.0.0.1"))
++    throw new Error("INSECURE_SOURCE");
++}
++
++/** Bounded range workers, restartable across process exits. A completed part is
++ * renamed only after its byte count and exact Content-Range agree. Signed CDN
++ * redirects expire, so a retry always starts at the pinned release URL. */
++export async function download(
++  asset: Asset,
++  directory: string,
++  net: Transport,
++  signal: AbortSignal,
++  progress: (data: Transfer) => void,
++) {
++  accepted(asset.url);
++  await mkdir(directory, { recursive: true });
++  const dest = join(directory, asset.name);
++  if (await matches(dest, asset, signal)) {
++    progress({ bytes: asset.bytes, attempt: 0, verifying: true });
++    return dest;
++  }
++  if (await regular(dest)) throw new Error("CONFLICT " + asset.name);
++  const scratch = dest + "." + asset.sha.slice(0, 10) + ".parts";
++  await mkdir(scratch, { recursive: true });
++  if ((await lstat(scratch)).isSymbolicLink()) throw new Error("UNSAFE_PATH");
++  const n = Math.ceil(asset.bytes / chunk);
++  const sizes = Array.from({ length: n }, (_, i) => Math.min(chunk, asset.bytes - i * chunk));
++  const counts = sizes.map(() => 0);
++  const path = (i: number) => join(scratch, String(i));
++  const missing: number[] = [];
++  const abort = new AbortController();
++  const cancel = AbortSignal.any([signal, abort.signal]);
++  let retries = 0;
++  const publish = (verifying = false) =>
++    progress({ bytes: counts.reduce((a, b) => a + b, 0), attempt: retries, verifying });
++  for (let i = 0; i < n; i++) {
++    if ((await regular(path(i)))?.size === sizes[i]) counts[i] = sizes[i]!;
++    else missing.push(i);
++  }
++  publish();
++  async function piece(i: number) {
++    const from = i * chunk,
++      len = sizes[i]!,
++      to = from + len - 1;
++    const part = path(i) + ".partial";
++    for (let attempt = 0; ; attempt++) {
++      cancel.throwIfAborted();
++      counts[i] = 0;
++      const timer = new AbortController();
++      const requestSignal = AbortSignal.any([cancel, timer.signal]);
++      const onTimeout = () => timer.abort(new Error("TIMEOUT"));
++      const timeout = setTimeout(onTimeout, 30000);
++      try {
++        await rm(part, { force: true });
++        const res = await net(asset.url, {
++          headers: { Range: "bytes=" + from + "-" + to },
++          signal: requestSignal,
++          credentials: "omit",
++          cache: "no-store",
++        });
++        accepted(res.url || asset.url);
++        if (!res.ok || !res.body) throw new Error("HTTP " + res.status);
++        if (
++          !(n === 1 && res.status === 200) &&
++          (res.status !== 206 ||
++            res.headers.get("content-range") !== "bytes " + from + "-" + to + "/" + asset.bytes)
++        )
++          throw new Error("RANGE");
++        const handle = await open(part, "wx", 0o600);
++        try {
++          for await (const buf of res.body) {
++            requestSignal.throwIfAborted();
++            timeout.refresh();
++            if (counts[i]! + buf.length > len) throw new Error("RANGE");
++            await handle.writeFile(buf);
++            counts[i]! += buf.length;
++            publish();
++          }
++        } finally {
++          await handle.close();
++        }
++        if (counts[i] !== len) throw new Error("TRUNCATED");
++        await rename(part, path(i));
++        return;
++      } catch (e) {
++        cancel.throwIfAborted();
++        const reason = timer.signal.aborted ? "TIMEOUT" : failure(e);
++        if (
++          attempt >= 3 ||
++          /^(PERMISSION|DISK_SPACE|HTTP 40[014]|RANGE|INSECURE_SOURCE)/.test(reason)
++        )
++          throw new Error(new URL(asset.url).hostname + " · " + reason);
++        retries++;
++        publish();
++        await wait(750 * 2 ** attempt, undefined, { signal: cancel });
++      } finally {
++        clearTimeout(timeout);
++        timer.abort();
++      }
++    }
++  }
++  let cursor = 0;
++  const jobs = Array.from({ length: Math.min(6, missing.length) }, async () => {
++    while (cursor < missing.length) await piece(missing[cursor++]!);
++  });
++  try {
++    await Promise.all(jobs);
++  } catch (e) {
++    abort.abort();
++    await Promise.allSettled(jobs);
++    throw e;
++  }
++  publish(true);
++  const tmp = join(scratch, "assembled");
++  await rm(tmp, { force: true });
++  const handle = await open(tmp, "wx", 0o600);
++  const hash = createHash("sha256");
++  try {
++    for (let i = 0; i < n; i++) {
++      for await (const buf of createReadStream(path(i), { signal, highWaterMark: 1024 * 1024 })) {
++        hash.update(buf);
++        await handle.writeFile(buf);
++      }
++    }
++    await handle.sync();
++  } finally {
++    await handle.close();
++  }
++  signal.throwIfAborted();
++  if (hash.digest("hex") !== asset.sha || (await stat(tmp)).size !== asset.bytes) {
++    await rm(scratch, { force: true, recursive: true });
++    throw new Error("SHA256 " + asset.name);
++  }
++  await rename(tmp, dest);
++  await rm(scratch, { force: true, recursive: true });
++  return dest;
++}
++
++export async function probe(asset: Asset, net: Transport) {
++  const host = new URL(asset.url).hostname;
++  const start = Date.now();
++  try {
++    const response = await net(asset.url, {
++      headers: { Range: "bytes=0-31" },
++      signal: AbortSignal.timeout(12000),
++      credentials: "omit",
++      cache: "no-store",
++    });
++    await response.body?.cancel();
++    if (!response.ok) throw new Error("HTTP " + response.status);
++    if (
++      response.status !== 206 ||
++      response.headers.get("content-range") !== "bytes 0-31/" + asset.bytes
++    )
++      throw new Error("RANGE");
++    return { host, ms: Date.now() - start };
++  } catch (e) {
++    return { host, ms: Date.now() - start, error: failure(e) };
++  }
++}
+diff --git a/packages/desktop/src/main.ts b/packages/desktop/src/main.ts
+index 0b1d3ec3d2439fd1165317c31216aad47362e562..2a610714ec75793b38a1d6513f41358e162f9a2a 100644
+--- a/packages/desktop/src/main.ts
++++ b/packages/desktop/src/main.ts
+@@ -73,6 +73,7 @@
+  * set) and quit through the regular quit path, exercising the graceful server stop.
+  */
+ import fs from "node:fs";
++import { bindLocalModel } from "./local-model/ipc.js";
+ import os from "node:os";
+ import path from "node:path";
+ import {
+@@ -90,6 +91,7 @@ import {
+ } from "electron";
+ import type {
+   IpcMainEvent,
++  IpcMainInvokeEvent,
+   MenuItemConstructorOptions,
+   WebContents,
+   WindowOpenHandlerResponse,
+@@ -710,7 +712,7 @@ function navigateMainWindow(target: string): void {
+ }
+ 
+ /** The page behind a message, when it is the App's own page in a window of the App. */
+-function ownAppPage(event: IpcMainEvent, what: string): WebContents | null {
++function ownAppPage(event: IpcMainEvent | IpcMainInvokeEvent, what: string): WebContents | null {
+   const owner = BrowserWindow.fromWebContents(event.sender);
+   if (
+     owner !== null &&
+@@ -1648,6 +1650,11 @@ if (!useInstalledProfile() || !app.requestSingleInstanceLock()) {
+       // The window-controls bridge's handlers: the one IPC channel the window has, open to its
+       // own page alone (window-controls.ts).
+       installWindowControls(ipcMain, () => win, logLine);
++      const closeLocalModel = bindLocalModel(
++        path.join(app.getPath("userData"), "local-model"),
++        (event) => ownAppPage(event, "local model request"),
++      );
++      app.once("will-quit", closeLocalModel);
+       // A conversation has finished: one notification, whichever windows' pages report it.
+       installNotices(ipcMain, {
+         ownPage: (event) => ownAppPage(event, "notice"),
+diff --git a/packages/desktop/src/preload.ts b/packages/desktop/src/preload.ts
+index 683c1657c2d4ca10af42316fb1104482e0da1e0f..a5887b2f67dd8006a7e434459e9bb6c426005b51 100644
+--- a/packages/desktop/src/preload.ts
++++ b/packages/desktop/src/preload.ts
+@@ -1,7 +1,7 @@
+ /**
+  * The main window's preload: the window-controls bridge, the downloads bridge, the application
+  * menu's (`window.penguinMenu`, menu-bridge.ts) and the notifications' (`window.penguinNotices`,
+- * notice-bridge.ts), and nothing else. It runs sandboxed with context isolation, and the page sees
++ * notice-bridge.ts), and the local model installer. It runs sandboxed with context isolation, and the page sees
+  * only what `contextBridge` hands it. As `window.penguinWindow`:
+  *
+  * - `minimize()`, `toggleMaximize()` and `close()`;
+@@ -31,6 +31,7 @@ import { DOWNLOAD_CHANNEL } from "./download-channel.js";
+ import type { ShellDownload, ShellDownloadAction } from "./download-channel.js";
+ import { menuBridge } from "./menu-bridge.js";
+ import { noticeBridge } from "./notice-bridge.js";
++import { channel, type Invoke } from "./local-model/contract.js";
+ 
+ let maximized = false;
+ const listeners = new Set<(maximized: boolean) => void>();
+@@ -59,6 +60,8 @@ ipcRenderer.on(DOWNLOAD_CHANNEL.update, (_event, download: ShellDownload) => {
+ });
+ 
+ contextBridge.exposeInMainWorld("penguinMenu", menuBridge(ipcRenderer));
++contextBridge.exposeInMainWorld("penguinLocalModel", ((op, arg) =>
++  ipcRenderer.invoke(channel, op, arg)) satisfies Invoke);
+ contextBridge.exposeInMainWorld("penguinNotices", noticeBridge(ipcRenderer));
+ contextBridge.exposeInMainWorld("penguinWindow", {
+   platform: process.platform,
+diff --git a/packages/desktop/src/second-window-preload.ts b/packages/desktop/src/second-window-preload.ts
+index d67e77fd4765edebc65d47e362bfa48a1007aff9..c56b17da329d7e9b96d0615adc62dc22e0a9522d 100644
+--- a/packages/desktop/src/second-window-preload.ts
++++ b/packages/desktop/src/second-window-preload.ts
+@@ -1,12 +1,15 @@
+ /**
+  * The preload of a window New Window opens: the application menu's bridge (menu-bridge.ts), the
+- * notifications' (notice-bridge.ts) and nothing else. Such a window keeps the system's title bar,
++ * notifications' (notice-bridge.ts) and the local model installer. Such a window keeps the system's title bar,
+  * so it has no use for the rest of what the main window's preload carries (preload.ts), and the
+  * page reads that bridge's absence so.
+  */
+ import { contextBridge, ipcRenderer } from "electron";
+ import { menuBridge } from "./menu-bridge.js";
+ import { noticeBridge } from "./notice-bridge.js";
++import { channel, type Invoke } from "./local-model/contract.js";
+ 
+ contextBridge.exposeInMainWorld("penguinMenu", menuBridge(ipcRenderer));
++contextBridge.exposeInMainWorld("penguinLocalModel", ((op, arg) =>
++  ipcRenderer.invoke(channel, op, arg)) satisfies Invoke);
+ contextBridge.exposeInMainWorld("penguinNotices", noticeBridge(ipcRenderer));
+diff --git a/packages/desktop/test/local-model.test.ts b/packages/desktop/test/local-model.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..62175acf647af612907a65ef818241dcd39ffcea
+--- /dev/null
++++ b/packages/desktop/test/local-model.test.ts
+@@ -0,0 +1,209 @@
++import { afterEach, describe, expect, it } from "vitest";
++import { createHash } from "node:crypto";
++import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
++import { join } from "node:path";
++import { tmpdir } from "node:os";
++import { plan, runtime, weights, valid, type Asset } from "../src/local-model/catalog.js";
++import { download, failure, probe, type Transport } from "../src/local-model/transfer.js";
++import { inventory, LocalEngine } from "../src/local-model/engine.js";
++
++const parcel = Buffer.from("A pinned local test fixture.");
++const asset = (bytes: Buffer): Asset => ({
++  name: "fixture.gguf",
++  bytes: bytes.length,
++  sha: createHash("sha256").update(bytes).digest("hex"),
++  url: "https://example.org/fixture",
++});
++const scratch: string[] = [];
++async function folder() {
++  const path = await mkdtemp(join(tmpdir(), "penguin-local-"));
++  scratch.push(path);
++  return path;
++}
++afterEach(async () => {
++  for (const dir of scratch.splice(0)) await rm(dir, { force: true, recursive: true });
++});
++function rangeResponse(data: Buffer, start = 0, end = data.length - 1) {
++  return new Response(new Uint8Array(data.subarray(start, end + 1)), {
++    status: 206,
++    headers: { "content-range": "bytes " + start + "-" + end + "/" + data.length },
++  });
++}
++describe("local runtime selection", () => {
++  it.each([
++    ["win32", "x64", 4000, "cuda", "cuda-12.4-x64.zip"],
++    ["win32", "x64", 1400, "cpu", "cpu-x64.zip"],
++    ["darwin", "arm64", 0, "metal", "macos-arm64.tar.gz"],
++    ["linux", "x64", 0, "cpu", "ubuntu-x64.tar.gz"],
++  ] as const)("selects %s %s %i", (os, arch, vram, backend, packageName) => {
++    const { available, recommended } = plan(os, arch, vram);
++    expect(recommended.backend).toBe(backend);
++    expect(valid(recommended, available)).toBe(true);
++    const files = runtime(os, backend);
++    expect(files[0]!.name).toContain(packageName);
++    for (const file of files) expect(file.sha).toMatch(/^[a-f0-9]{64}$/);
++    expect(files.length).toBe(backend === "cuda" ? 2 : 1);
++  });
++  it("does not offer an incompatible runtime or accept renderer-provided switches", () => {
++    expect(plan("linux", "arm64").available).toEqual([]);
++    expect(valid({ source: "official", quant: "Q4_K_M", backend: "cuda" }, ["cpu"])).toBe(false);
++    expect(
++      valid({ source: "http://localhost" as "official", quant: "Q4_K_M", backend: "cpu" }, ["cpu"]),
++    ).toBe(false);
++  });
++  it("checks both sources against the same release digest", () => {
++    const official = weights("Q4_K_M", "official"),
++      mirror = weights("Q4_K_M", "mirror");
++    expect(official.sha).toBe(mirror.sha);
++    expect(mirror.url).not.toBe(official.url);
++    expect(official.bytes).toBe(1561318368);
++    expect(weights("Q8_0", "official").bytes).toBe(2679710688);
++  });
++});
++describe("download safety and resume", () => {
++  it("clears ready-only state on close while keeping the saved enable flag", async () => {
++    const dir = await folder();
++    const service = await LocalEngine.create(dir);
++    Object.assign(service.state, {
++      stage: "ready",
++      origin: "http://127.0.0.1:45000",
++      accessToken: "test",
++      rss: 123,
++    });
++    const config = join(dir, "install.json");
++    await writeFile(config, JSON.stringify({ enabled: true }));
++    const closing = service.close();
++    expect(service.active).toBe(true);
++    expect(service.close()).toBe(closing);
++    await closing;
++    expect(service.active).toBe(false);
++    expect(service.snapshot()).toMatchObject({
++      stage: "stopped",
++      origin: undefined,
++      accessToken: undefined,
++      rss: undefined,
++    });
++    expect(JSON.parse(await readFile(config, "utf8")).enabled).toBe(true);
++  });
++  it("detects modified and newly added files in an unpacked runtime", async () => {
++    const dir = await folder();
++    const signal = new AbortController().signal;
++    await writeFile(join(dir, "runtime.dll"), "v1");
++    const first = await inventory(dir, signal);
++    expect(await inventory(dir, signal)).toBe(first);
++    await writeFile(join(dir, "runtime.dll"), "v2");
++    expect(await inventory(dir, signal)).not.toBe(first);
++    await writeFile(join(dir, "runtime.dll"), "v1");
++    await writeFile(join(dir, "extra.dll"), "v1");
++    expect(await inventory(dir, signal)).not.toBe(first);
++  });
++  it("retries a temporary failure, verifies the file, and uses the cache offline", async () => {
++    let calls = 0;
++    const dir = await folder();
++    const transport: Transport = async () =>
++      ++calls === 1 ? new Response("unavailable", { status: 503 }) : rangeResponse(parcel);
++    const ac = new AbortController();
++    const get = () => download(asset(parcel), dir, transport, ac.signal, () => {});
++    expect(await readFile(await get())).toEqual(parcel);
++    await get();
++    expect(calls).toBe(2);
++  });
++  it("keeps completed ranges when cancelled, even across a fresh invocation", async () => {
++    const dir = await folder();
++    const bytes = Buffer.alloc(8 * 1024 * 1024 + 41, 37);
++    const a = asset(bytes);
++    const ac = new AbortController();
++    const fetched: number[] = [];
++    const transport: Transport = async (_, init) => {
++      const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(new Headers(init?.headers).get("Range")!)!;
++      const first = Number(from);
++      fetched.push(first);
++      if (first && fetched.length <= 2) {
++        for (let retry = 0; retry < 200; retry++) {
++          if (
++            (await readdir(join(dir, a.name + "." + a.sha.slice(0, 10) + ".parts"))).includes("0")
++          )
++            break;
++          await new Promise((r) => setTimeout(r, 10));
++        }
++        ac.abort();
++        throw new Error("interrupted");
++      }
++      return rangeResponse(bytes, first, Number(to));
++    };
++    await expect(download(a, dir, transport, ac.signal, () => {})).rejects.toThrow();
++    await download(a, dir, transport, new AbortController().signal, () => {});
++    expect(fetched.filter((x) => x === 0)).toHaveLength(1);
++    expect(fetched.filter((x) => x !== 0)).toHaveLength(2);
++    expect(await readdir(dir)).toEqual([a.name]);
++  });
++  it("rejects a forged response range without staging a completed file", async () => {
++    const dir = await folder();
++    await expect(
++      download(
++        asset(parcel),
++        dir,
++        async () => rangeResponse(parcel, 1),
++        new AbortController().signal,
++        () => {},
++      ),
++    ).rejects.toThrow("RANGE");
++    expect(await readdir(dir)).not.toContain("fixture.gguf");
++  });
++  it("never promotes a corrupt payload", async () => {
++    const dir = await folder();
++    const forged = Buffer.alloc(parcel.length, 23);
++    await expect(
++      download(
++        asset(parcel),
++        dir,
++        async () => rangeResponse(forged),
++        new AbortController().signal,
++        () => {},
++      ),
++    ).rejects.toThrow("SHA256");
++    expect(await readdir(dir)).toEqual([]);
++  });
++  it("leaves an unrelated file at the destination untouched", async () => {
++    const dir = await folder();
++    const path = join(dir, "fixture.gguf");
++    await writeFile(path, "mine");
++    await expect(
++      download(
++        asset(parcel),
++        dir,
++        async () => rangeResponse(parcel),
++        new AbortController().signal,
++        () => {},
++      ),
++    ).rejects.toThrow("CONFLICT");
++    expect(await readFile(path, "utf8")).toBe("mine");
++  });
++  it("classifies blocked range, HTTP, DNS and free-space failures", async () => {
++    expect(
++      (await probe(asset(parcel), async () => new Response(null, { status: 403 }))).error,
++    ).toBe("HTTP 403");
++    expect(
++      (await probe(asset(parcel), async () => new Response(null, { status: 200 }))).error,
++    ).toBe("RANGE");
++    expect(failure(new Error("fetch failed", { cause: { code: "ENOTFOUND" } }))).toBe("DNS");
++    expect(failure({ code: "ENOSPC" })).toBe("DISK_SPACE");
++  });
++  it("does not start downloads on first open or silently redownload missing files on restart", async () => {
++    const dir = await folder();
++    let calls = 0;
++    const engine = await LocalEngine.create(dir, async () => {
++      calls++;
++      throw Error("offline");
++    });
++    engine.restore();
++    expect(engine.snapshot().stage).toBe("idle");
++    if (engine.state.available.length) {
++      engine.start(engine.state.options, undefined, true);
++      const s = await engine.settled();
++      expect(s.stage).toBe("error");
++      expect(s.error).toContain("MISSING");
++    }
++    expect(calls).toBe(0);
++  });
++});

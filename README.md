@@ -4,9 +4,42 @@
 
 Offline AI is an embeddable runtime for local models. It handles downloads, verification and process management so an AI harness can offer local inference inside its own interface. [PenguinHarness](https://github.com/Prism-Shadow/penguin-harness) is the first integration.
 
-> **Draft · 原型阶段**
->
-> 本文记录已在 PenguinHarness 桌面原型中验证的流程和独立 SDK 的设计。当前仓库仅提供文档草案，尚未发布 SDK、安装包或模型权重。下文的操作均以开发预览版为准。
+> **开发预览版** · 首个接入项目是 PenguinHarness，首个模型是 MiniCPM5-2B。Windows x64 客户端尚未签名。首次安装需要联网下载模型和原生引擎。
+
+[一键安装实录 · 45 秒](preview/PenguinHarness-OneClick.mp4) · [完整演示 · 66 秒](preview/PenguinHarness-MiniCPM5-Demo.mp4) · [Windows 试用说明](preview/README.md) · [接入补丁](preview/PenguinHarness-MiniCPM5.patch)
+
+[![在 PenguinHarness 里选择一键安装或自定义安装](preview/evidence/choice.png)](preview/PenguinHarness-OneClick.mp4)
+
+## 获取预览版
+
+| 目标 | 入口 |
+| --- | --- |
+| 在 Windows 上试用 | [Windows x64 ZIP · 203 MB](preview/PenguinHarness-MiniCPM5-Windows-x64.zip) · [SHA-256 校验值](preview/SHA256SUMS.txt) |
+| 了解完整操作流程 | [截图](preview/evidence/) · 克隆后用浏览器打开 `preview/index.html` 查看带章节的本地演示 |
+| 接入 PenguinHarness | [客户端源码快照](preview/PenguinHarness-MiniCPM5-Source.zip) · [补丁使用方法](preview/README.md#维护者接入) |
+| 接入其他应用 | [TypeScript 源码](src/) · [独立 SDK 测试示例](examples/smoke.mjs) · [原型 SDK 压缩包](preview/penguin-local-minicpm5-0.1.0-preview.1.tgz) |
+
+## 开发独立 SDK
+
+使用 Node.js 22.15 或更高版本。SDK 只依赖 Node.js 内置模块。完整下载 Windows 预览包需要 Git LFS。仅开发 SDK 时可以跳过大文件下载。
+
+```sh
+git clone --branch dev --single-branch https://github.com/Prism-Shadow/offline-ai.git
+cd offline-ai
+npm ci
+npm run build
+npm test
+```
+
+`npm test` 运行 15 项单元测试，无需模型权重。要验证客户端预览包等文件是否完整，可在安装 Git LFS 后运行 `git lfs pull` 和 `npm run verify:preview`。
+
+要发起真实推理，可在构建完成后选择一个后端运行下列示例。首次运行会下载大文件。测试使用独立数据目录，检查无效凭据、真实回答、关闭进程和禁用下载后的恢复。请勿指向正在使用的应用配置目录。
+
+```sh
+npm run smoke -- ./.offline-ai cpu
+```
+
+在对应设备上可把 `cpu` 换成 `cuda`、`vulkan` 或 `metal`。完整参数为 `数据目录 [后端] [模型目录] [引擎目录] [量化版本]`。用 `npm pack` 可生成本地开发包。`preview/` 中的 SDK 保留原型包名 `penguin-local-minicpm5`，与当前开发包分开。
 
 ## 从第一次打开到第一条回复
 
@@ -105,7 +138,7 @@ flowchart TD
 
 ## 下一步
 
-- [ ] 将独立运行时、模型清单和测试迁入本仓库，提供不依赖 Electron 的最小接入示例。
+- [x] 将独立运行时、模型清单和测试迁入本仓库，提供不依赖 Electron 的最小接入示例。
 - [ ] 在 Mac M4 和原生 Linux 上验证安装、真实推理、停止和离线重启，再补齐桌面分发包。
 - [ ] 用相同提示词和上下文对比各后端的冷启动耗时、首个 token 延迟、生成速度、内存及显存峰值。
 - [ ] 用第二个模型和另一个 Harness 验证接口能否复用，再确定公开 SDK 接口和发布方式。
